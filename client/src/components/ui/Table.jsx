@@ -13,8 +13,8 @@ export function Table({ columns, data, keyField = "_id", onRowClick }) {
                         </tr>
                     </thead>
                     <tbody className="divide-y divide-zinc-800/70">
-                        {data.map((row) => (
-                            <tr key={row[keyField]} onClick={() => onRowClick?.(row)} className={`transition-colors ${onRowClick ? "hover:bg-zinc-800/50 cursor-pointer" : ""}`}>
+                        {data.map((row, idx) => (
+                            <tr key={row[keyField] ?? row.id ?? row.fileId ?? idx} onClick={() => onRowClick?.(row)} className={`transition-colors ${onRowClick ? "hover:bg-zinc-800/50 cursor-pointer" : ""}`}>
                                 {columns.map((col) => (
                                     <td key={col.key} className={`px-4 py-3 text-sm text-zinc-300 ${col.cellClassName || ""}`}>
                                         {col.render ? col.render(row) : row[col.key]}

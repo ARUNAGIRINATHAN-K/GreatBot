@@ -1,19 +1,27 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { MailIcon, LockIcon, UserIcon } from "lucide-react";
 import toast from "react-hot-toast";
 import { Input } from "../components/ui/Input.jsx";
 import { Button } from "../components/ui/Button.jsx";
+import { useAuth } from "../context/AuthContext.jsx";
 
-export function LoginPage({ mode }) {
+export function LoginPage() {
     const location = useLocation();
     const navigate = useNavigate();
-    const { login, signup } = { login: () => {}, signup: () => {} };
+    const { user, login, signup } = useAuth();
 
     const [isRegister, setIsRegister] = useState(false);
     const [form, setForm] = useState({ name: "", email: "", password: "" });
     const [error, setError] = useState("");
     const [isLoading, setIsLoading] = useState(false);
+
+    useEffect(() => {
+        if (user) {
+            const target = location.state?.from?.pathname || "/";
+            navigate(target, { replace: true });
+        }
+    }, [user, navigate, location.state]);
 
     const updateField = (key, value) => setForm((prev) => ({ ...prev, [key]: value }));
 

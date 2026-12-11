@@ -1,0 +1,44 @@
+export const STATES = {
+    IDLE: "idle",
+    PLANNING: "planning",
+    QUEUED: "queued",
+    RUNNING: "running",
+    WAITING_APPROVAL: "waiting_approval",
+    WAITING_INPUT: "waiting_input",
+    SLEEPING: "sleeping",
+    COMPLETED: "completed",
+    FAILED: "failed",
+    PAUSED: "paused",
+    CANCELLED: "cancelled",
+};
+
+export const TERMINAL_STATES = new Set([STATES.COMPLETED, STATES.FAILED, STATES.CANCELLED]);
+export const ACTIVE_STATES = new Set([STATES.QUEUED, STATES.PLANNING, STATES.RUNNING, STATES.WAITING_APPROVAL, STATES.WAITING_INPUT, STATES.SLEEPING]);
+
+export const ALLOWED_TRANSITIONS = {
+    [STATES.IDLE]: [STATES.QUEUED, STATES.PLANNING, STATES.CANCELLED],
+    [STATES.QUEUED]: [STATES.PLANNING, STATES.RUNNING, STATES.PAUSED, STATES.CANCELLED, STATES.FAILED],
+    [STATES.PLANNING]: [STATES.RUNNING, STATES.WAITING_APPROVAL, STATES.WAITING_INPUT, STATES.PAUSED, STATES.COMPLETED, STATES.FAILED, STATES.CANCELLED],
+    [STATES.RUNNING]: [STATES.PLANNING, STATES.RUNNING, STATES.WAITING_APPROVAL, STATES.WAITING_INPUT, STATES.SLEEPING, STATES.PAUSED, STATES.COMPLETED, STATES.FAILED, STATES.CANCELLED],
+    [STATES.WAITING_APPROVAL]: [STATES.QUEUED, STATES.RUNNING, STATES.PAUSED, STATES.FAILED, STATES.CANCELLED],
+    [STATES.WAITING_INPUT]: [STATES.QUEUED, STATES.RUNNING, STATES.PAUSED, STATES.FAILED, STATES.CANCELLED],
+    [STATES.SLEEPING]: [STATES.QUEUED, STATES.RUNNING, STATES.PAUSED, STATES.CANCELLED, STATES.FAILED],
+    [STATES.PAUSED]: [STATES.QUEUED, STATES.RUNNING, STATES.CANCELLED],
+    [STATES.FAILED]: [STATES.QUEUED], // Retry
+    [STATES.CANCELLED]: [STATES.QUEUED], // Retry
+    [STATES.COMPLETED]: [STATES.QUEUED], // Follow-up / re-run
+};
+
+export function canTransition(fromState, toState) {
+    if (!fromState || !toState) return false;
+    if (fromState === toState) return true;
+    const allowed = ALLOWED_TRANSITIONS[fromState];
+    return Array.isArray(allowed) && allowed.includes(toState);
+}
+
+export function assertValidTransition(fromState, toState) {
+    if (!canTransition(fromState, toState)) {
+        throw new Error(`Invalid task state transition: "${fromState}" -> "${toState}"`);
+    }
+    return toState;
+}

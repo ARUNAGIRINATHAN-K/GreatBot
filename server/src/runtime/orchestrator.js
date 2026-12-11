@@ -1,0 +1,750 @@
+import { env } from "../config/env.js";
+import { repos } from "../db/repositories.js";
+import { generateCompletion } from "../ai/modelRouter.js";
+import { buildAgentSystemPrompt } from "../ai/prompts.js";
+import { toolRegistry } from "../tools/registry.js";
+import "../tools/builtinTools.js";
+import { PERMISSION, resolveToolPermission } from "../tools/permissions.js";
+import { STATES, assertValidTransition } from "./stateMachine.js";
+import {
+    acquireTaskLease,
+    heartbeatTaskLease,
+    releaseTaskLease,
+    saveTaskCheckpoint,
+} from "./checkpointManager.js";
+import { createNotification, recordActivity } from "../modules/activity/activityService.js";
+import {
+    createOrDeduplicateMemory,
+    extractAndStoreMemories,
+    retrieveRelevantMemories,
+} from "../modules/memory/memoryService.js";
+import { emitToUser } from "../sockets/socketServer.js";
+import { sha256 } from "../utils/crypto.js";
+
+const runningAbortControllers = new Map();
+
+export function abortLocalTaskExecution(taskId, reason = "cancelled_by_user") {
+    const controller = runningAbortControllers.get(String(taskId));
+    if (controller) {
+        controller.abort(reason);
+        return true;
+    }
+    return false;
+}
+
+async function appendTaskLog(taskId, userId, entry) {
+    const log = { timestamp: new Date().toISOString(), ...entry };
+    const updated = await repos.tasks.updateOne(
+        { _id: String(taskId) },
+        { $push: { executionLogs: log } }
+    );
+    emitToUser(userId, "task:step", { taskId: String(taskId), log });
+    return updated;
+}
+
+async function transitionTask(task, nextStatus, extraSet = {}) {
+    assertValidTransition(task.status, nextStatus);
+    const updated = await repos.tasks.updateOne(
+        { _id: String(task._id) },
+        { $set: { status: nextStatus, ...extraSet } }
+    );
+    emitToUser(task.userId, "task:updated", updated);
+    return updated;
+}
+
+export async function executeTask(taskId) {
+    let task = await repos.tasks.findById(taskId);
+    if (!task) return null;
+
+    if ([STATES.COMPLETED, STATES.CANCELLED, STATES.PAUSED, STATES.WAITING_APPROVAL].includes(task.status)) {
+        return task;
+    }
+
+    const user = await repos.users.findById(task.userId);
+    const agent = await repos.agents.findOne({ _id: task.agentId, userId: task.userId });
+    if (!user || !agent) {
+        return transitionTask(task, STATES.FAILED, {
+            error: "Assigned user or agent no longer exists.",
+            completedAt: new Date().toISOString(),
+        });
+    }
+
+    const controller = new AbortController();
+    runningAbortControllers.set(String(task._id), controller);
+    const timeoutId = setTimeout(() => controller.abort("task_timeout"), env.taskTimeoutMs);
+    timeoutId.unref?.();
+
+    const startedAtMs = task.startedAt ? Date.parse(task.startedAt) : Date.now();
+    const startedAtIso = task.startedAt || new Date(startedAtMs).toISOString();
+
+    try {
+        await acquireTaskLease(task._id);
+        task = await transitionTask(task, STATES.PLANNING, { startedAt: startedAtIso, error: "" });
+        await appendTaskLog(task._id, task.userId, {
+            type: "planning",
+            message: `Agent "${agent.name}" retrieving memory context and creating execution plan...`,
+        });
+
+        await recordActivity({
+            userId: task.userId,
+            agentId: agent._id,
+            taskId: task._id,
+            eventType: "task.started",
+            description: `Started task "${task.title}" with ${agent.name}`,
+        });
+
+        const memories = agent.memoryConfig?.enabled !== false
+            ? await retrieveRelevantMemories({
+                  userId: task.userId,
+                  agentId: agent._id,
+                  query: `${task.title} ${task.objective}`,
+                  limit: agent.memoryConfig?.maxContextMemories || 8,
+              })
+            : [];
+
+        const availableTools = toolRegistry.getToolsForAgent({ agent, user });
+        const modelDeclarations = toolRegistry.toModelDeclarations(availableTools);
+        const systemInstruction = buildAgentSystemPrompt({ agent, memories, mode: "task" });
+
+        // Restore from checkpoint if resuming
+        const cp = task.checkpoint || {};
+        let messages = Array.isArray(cp.messages) && cp.messages.length > 0
+            ? [...cp.messages]
+            : [{ role: "user", content: `Objective: ${task.objective}\n${task.description && task.description !== task.objective ? `\nDetails: ${task.description}` : ""}` }];
+        let currentStep = Number(cp.currentStep || 0);
+        const completedIdempotencyKeys = new Set(Array.isArray(cp.idempotencyKeys) ? cp.idempotencyKeys : []);
+        const generatedFiles = Array.isArray(task.generatedFiles) ? [...task.generatedFiles] : [];
+        const browserActivity = Array.isArray(task.browserActivity) ? [...task.browserActivity] : [];
+        const executionPlan = Array.isArray(task.executionPlan) && task.executionPlan.length > 0
+            ? [...task.executionPlan]
+            : [
+                  { step: 1, title: "Retrieve context & analyze objective", status: "completed" },
+                  { step: 2, title: "Execute authorized tools & gather findings", status: "running" },
+                  { step: 3, title: "Synthesize final deliverable & persist memory", status: "pending" },
+              ];
+
+        task = await transitionTask(task, STATES.RUNNING, { executionPlan, currentStep });
+
+        const maxSteps = Math.min(env.maxTaskSteps, agent.modelConfig?.maxSteps || 10);
+
+        // If resuming from an approved tool call, execute that exact approved call first
+        if (cp.approvedToolCall && cp.approvedToolCall.approvalId) {
+            const tc = cp.approvedToolCall;
+            const idempKey = tc.idempotencyKey || sha256(`${task._id}:${tc.stepNumber}:${tc.name}:${JSON.stringify(tc.args)}`);
+
+            if (!completedIdempotencyKeys.has(idempKey)) {
+                await appendTaskLog(task._id, task.userId, {
+                    type: "tool_approved",
+                    toolName: tc.name,
+                    message: `Executing approved action: ${tc.name}`,
+                });
+
+                const stepStart = Date.now();
+                try {
+                    const toolRes = await toolRegistry.executeTool({
+                        name: tc.name,
+                        args: tc.args,
+                        context: {
+                            userId: task.userId,
+                            agentId: agent._id,
+                            taskId: task._id,
+                            signal: controller.signal,
+                            recordGeneratedFile: (f) => generatedFiles.push(f),
+                            recordBrowserActivity: (a) => browserActivity.push(a),
+                        },
+                    });
+                    completedIdempotencyKeys.add(idempKey);
+                    await repos.taskSteps.updateOne(
+                        { taskId: String(task._id), stepNumber: tc.stepNumber },
+                        {
+                            $set: {
+                                status: "completed",
+                                output: toolRes.output,
+                                durationMs: Date.now() - stepStart,
+                            },
+                        },
+                        { upsert: true }
+                    );
+                    messages.push({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: toolRes.output });
+                    await appendTaskLog(task._id, task.userId, {
+                        type: "tool_result",
+                        toolName: tc.name,
+                        message: toolRes.summary || `Completed ${tc.name}`,
+                    });
+                } catch (toolErr) {
+                    await repos.taskSteps.updateOne(
+                        { taskId: String(task._id), stepNumber: tc.stepNumber },
+                        { $set: { status: "failed", error: toolErr.message, durationMs: Date.now() - stepStart } },
+                        { upsert: true }
+                    );
+                    messages.push({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: `Error: ${toolErr.message}` });
+                    await appendTaskLog(task._id, task.userId, {
+                        type: "tool_error",
+                        toolName: tc.name,
+                        message: `Approved tool ${tc.name} failed: ${toolErr.message}`,
+                    });
+                }
+            }
+
+            await saveTaskCheckpoint(task._id, {
+                currentStep,
+                messages,
+                idempotencyKeys: Array.from(completedIdempotencyKeys),
+                approvedToolCall: null,
+            });
+            await repos.tasks.updateOne(
+                { _id: task._id },
+                { $set: { pendingApprovalId: null, generatedFiles, browserActivity } }
+            );
+        }
+
+        let finalMarkdown = "";
+
+        while (currentStep < maxSteps) {
+            // Re-check persisted status for pause/cancel
+            const latest = await repos.tasks.findById(task._id);
+            if (!latest || latest.status === STATES.CANCELLED || controller.signal.aborted) {
+                const reason = controller.signal.reason === "task_timeout" ? "Task exceeded execution timeout." : "Task cancelled by user.";
+                const targetStatus = controller.signal.reason === "task_timeout" ? STATES.FAILED : STATES.CANCELLED;
+                if (latest && latest.status !== STATES.CANCELLED) {
+                    await transitionTask(latest, targetStatus, {
+                        error: reason,
+                        completedAt: new Date().toISOString(),
+                        durationMs: Date.now() - startedAtMs,
+                    });
+                }
+                await releaseTaskLease(task._id);
+                return repos.tasks.findById(task._id);
+            }
+            if (latest.status === STATES.PAUSED) {
+                await saveTaskCheckpoint(task._id, {
+                    currentStep,
+                    messages,
+                    idempotencyKeys: Array.from(completedIdempotencyKeys),
+                });
+                await releaseTaskLease(task._id);
+                return latest;
+            }
+
+            await heartbeatTaskLease(task._id);
+
+            const completion = await generateCompletion({
+                provider: agent.modelConfig?.provider || user.preferences?.defaultProvider || "auto",
+                model: agent.modelConfig?.model || user.preferences?.defaultModel,
+                systemInstruction,
+                messages,
+                tools: modelDeclarations,
+            });
+
+            if (!completion.toolCalls || completion.toolCalls.length === 0) {
+                finalMarkdown = completion.text || "Task completed.";
+                break;
+            }
+
+            messages.push({
+                role: "assistant",
+                content: completion.text || "",
+                toolCalls: completion.toolCalls,
+            });
+
+            for (const tc of completion.toolCalls) {
+                currentStep += 1;
+                const tool = toolRegistry.get(tc.name);
+                const perm = resolveToolPermission({ tool, agent, user });
+                const idempKey = sha256(`${task._id}:${currentStep}:${tc.name}:${JSON.stringify(tc.args || {})}`);
+
+                if (perm.decision === PERMISSION.DENY) {
+                    await repos.taskSteps.create({
+                        taskId: String(task._id),
+                        userId: task.userId,
+                        stepNumber: currentStep,
+                        description: `Denied tool ${tc.name}`,
+                        toolName: tc.name,
+                        idempotencyKey: idempKey,
+                        input: tc.args,
+                        status: "failed",
+                        error: perm.reason,
+                    });
+                    messages.push({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: `Permission denied: ${perm.reason}` });
+                    await appendTaskLog(task._id, task.userId, {
+                        type: "tool_error",
+                        toolName: tc.name,
+                        message: `Blocked "${tc.name}": ${perm.reason}`,
+                    });
+                    continue;
+                }
+
+                if (perm.decision === PERMISSION.APPROVAL_REQUIRED) {
+                    const expiresAt = new Date(Date.now() + env.approvalTtlMs).toISOString();
+                    const approval = await repos.approvals.create({
+                        userId: task.userId,
+                        taskId: String(task._id),
+                        agentId: String(agent._id),
+                        stepNumber: currentStep,
+                        toolName: tc.name,
+                        requestedAction: `${agent.name} requested to execute "${tc.name}"`,
+                        args: tc.args || {},
+                        reason: perm.reason,
+                        status: "pending",
+                        expiresAt,
+                    });
+
+                    await repos.taskSteps.create({
+                        taskId: String(task._id),
+                        userId: task.userId,
+                        stepNumber: currentStep,
+                        description: `Awaiting approval for ${tc.name}`,
+                        toolName: tc.name,
+                        idempotencyKey: idempKey,
+                        input: tc.args,
+                        status: "waiting_approval",
+                    });
+
+                    await saveTaskCheckpoint(task._id, {
+                        currentStep,
+                        messages,
+                        idempotencyKeys: Array.from(completedIdempotencyKeys),
+                        pendingToolCall: {
+                            ...tc,
+                            stepNumber: currentStep,
+                            idempotencyKey: idempKey,
+                            approvalId: approval._id,
+                        },
+                    });
+
+                    task = await transitionTask(task, STATES.WAITING_APPROVAL, {
+                        currentStep,
+                        pendingApprovalId: approval._id,
+                        generatedFiles,
+                        browserActivity,
+                    });
+
+                    await appendTaskLog(task._id, task.userId, {
+                        type: "approval_requested",
+                        toolName: tc.name,
+                        message: `Paused for human approval before running "${tc.name}".`,
+                        details: JSON.stringify(tc.args || {}, null, 2),
+                    });
+
+                    emitToUser(task.userId, "approval:created", approval);
+
+                    await recordActivity({
+                        userId: task.userId,
+                        agentId: agent._id,
+                        taskId: task._id,
+                        eventType: "approval.requested",
+                        severity: "warning",
+                        description: `Approval required for "${tc.name}" in task "${task.title}"`,
+                        metadata: { approvalId: approval._id, toolName: tc.name },
+                    });
+
+                    if (user.preferences?.notifyOnApproval !== false) {
+                        await createNotification({
+                            userId: task.userId,
+                            title: `Approval Required: ${tc.name}`,
+                            message: `${agent.name} paused "${task.title}" awaiting your confirmation to run ${tc.name}.`,
+                            category: "approval",
+                            relatedTaskId: task._id,
+                            relatedApprovalId: approval._id,
+                            actionUrl: `/tasks/${task._id}`,
+                        });
+                    }
+
+                    await releaseTaskLease(task._id);
+                    return task;
+                }
+
+                // ALLOW -> execute tool now
+                const stepStart = Date.now();
+                await appendTaskLog(task._id, task.userId, {
+                    type: "tool_call",
+                    toolName: tc.name,
+                    message: `Running tool "${tc.name}"...`,
+                });
+
+                try {
+                    const toolRes = await toolRegistry.executeTool({
+                        name: tc.name,
+                        args: tc.args,
+                        context: {
+                            userId: task.userId,
+                            agentId: agent._id,
+                            taskId: task._id,
+                            signal: controller.signal,
+                            recordGeneratedFile: (f) => generatedFiles.push(f),
+                            recordBrowserActivity: (a) => browserActivity.push(a),
+                        },
+                    });
+
+                    completedIdempotencyKeys.add(idempKey);
+                    await repos.taskSteps.create({
+                        taskId: String(task._id),
+                        userId: task.userId,
+                        stepNumber: currentStep,
+                        description: toolRes.summary || `Executed ${tc.name}`,
+                        toolName: tc.name,
+                        idempotencyKey: idempKey,
+                        input: tc.args,
+                        output: toolRes.output,
+                        status: "completed",
+                        durationMs: Date.now() - stepStart,
+                    });
+
+                    messages.push({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: toolRes.output });
+                    await appendTaskLog(task._id, task.userId, {
+                        type: "tool_result",
+                        toolName: tc.name,
+                        message: toolRes.summary || `Completed ${tc.name}`,
+                    });
+                } catch (toolErr) {
+                    await repos.taskSteps.create({
+                        taskId: String(task._id),
+                        userId: task.userId,
+                        stepNumber: currentStep,
+                        description: `Tool ${tc.name} failed`,
+                        toolName: tc.name,
+                        idempotencyKey: idempKey,
+                        input: tc.args,
+                        status: "failed",
+                        durationMs: Date.now() - stepStart,
+                        error: toolErr.message,
+                    });
+                    messages.push({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: `Tool error: ${toolErr.message}` });
+                    await appendTaskLog(task._id, task.userId, {
+                        type: "tool_error",
+                        toolName: tc.name,
+                        message: `Tool "${tc.name}" error: ${toolErr.message}`,
+                    });
+                }
+
+                await saveTaskCheckpoint(task._id, {
+                    currentStep,
+                    messages,
+                    idempotencyKeys: Array.from(completedIdempotencyKeys),
+                });
+                await repos.tasks.updateOne(
+                    { _id: task._id },
+                    { $set: { currentStep, generatedFiles, browserActivity } }
+                );
+            }
+        }
+
+        if (!finalMarkdown) {
+            finalMarkdown = `Completed ${currentStep} execution steps for objective: ${task.objective}`;
+        }
+
+        const completedPlan = executionPlan.map((p) => ({ ...p, status: "completed" }));
+        const completedAt = new Date().toISOString();
+        const durationMs = Math.max(1, Date.now() - startedAtMs);
+
+        task = await transitionTask(task, STATES.COMPLETED, {
+            executionPlan: completedPlan,
+            currentStep,
+            finalResult: finalMarkdown,
+            generatedFiles,
+            browserActivity,
+            pendingApprovalId: null,
+            completedAt,
+            durationMs,
+        });
+
+        await appendTaskLog(task._id, task.userId, {
+            type: "completed",
+            message: `Task completed in ${Math.round(durationMs / 1000)}s.`,
+        });
+
+        await recordActivity({
+            userId: task.userId,
+            agentId: agent._id,
+            taskId: task._id,
+            eventType: "task.completed",
+            severity: "success",
+            description: `Completed task "${task.title}"`,
+            metadata: { durationMs, filesGenerated: generatedFiles.length },
+        });
+
+        if (user.preferences?.notifyOnCompletion !== false) {
+            await createNotification({
+                userId: task.userId,
+                title: `Task Completed: ${task.title}`,
+                message: `${agent.name} finished executing your objective.`,
+                category: "task",
+                relatedTaskId: task._id,
+                actionUrl: `/tasks/${task._id}`,
+            });
+        }
+
+        // Persist episodic summary + extract durable user memories
+        if (agent.memoryConfig?.enabled !== false && agent.memoryConfig?.autoExtract !== false) {
+            await createOrDeduplicateMemory({
+                userId: task.userId,
+                agentId: agent._id,
+                category: "episodic",
+                content: `Completed task "${task.title}": ${finalMarkdown.slice(0, 260).replace(/\s+/g, " ")}`,
+                importance: 0.6,
+                confidence: 0.9,
+                source: "task_execution",
+                sourceId: task._id,
+            }).catch(() => {});
+
+            await extractAndStoreMemories({
+                userId: task.userId,
+                agentId: agent._id,
+                text: `${task.objective}\n${task.description}`,
+                source: "task",
+                sourceId: task._id,
+                minImportance: user.preferences?.minMemoryImportance ?? 0.4,
+            }).catch(() => {});
+        }
+
+        return task;
+    } catch (err) {
+        const latest = await repos.tasks.findById(task._id);
+        const currentStatus = latest?.status || STATES.RUNNING;
+        const durationMs = Math.max(1, Date.now() - startedAtMs);
+
+        if (currentStatus !== STATES.CANCELLED && currentStatus !== STATES.PAUSED) {
+            await repos.tasks.updateOne(
+                { _id: task._id },
+                {
+                    $set: {
+                        status: STATES.FAILED,
+                        error: err.message || "Task execution failed.",
+                        completedAt: new Date().toISOString(),
+                        durationMs,
+                    },
+                }
+            );
+            const failedTask = await repos.tasks.findById(task._id);
+            emitToUser(task.userId, "task:updated", failedTask);
+            await appendTaskLog(task._id, task.userId, {
+                type: "failed",
+                message: err.message || "Task execution failed.",
+            });
+            await recordActivity({
+                userId: task.userId,
+                agentId: agent._id,
+                taskId: task._id,
+                eventType: "task.failed",
+                severity: "error",
+                description: `Task "${task.title}" failed: ${err.message}`,
+            });
+            if (user.preferences?.notifyOnFailure !== false) {
+                await createNotification({
+                    userId: task.userId,
+                    title: `Task Failed: ${task.title}`,
+                    message: err.message || "An error occurred during execution.",
+                    category: "task",
+                    relatedTaskId: task._id,
+                    actionUrl: `/tasks/${task._id}`,
+                });
+            }
+            return failedTask;
+        }
+        return latest;
+    } finally {
+        clearTimeout(timeoutId);
+        runningAbortControllers.delete(String(task._id));
+        await releaseTaskLease(task._id);
+    }
+}
+
+export async function executeChatTurn({ user, agent, conversation, userText }) {
+    const userMsg = await repos.messages.create({
+        conversationId: String(conversation._id),
+        userId: String(user._id),
+        agentId: String(agent._id),
+        role: "user",
+        content: userText,
+    });
+
+    const history = await repos.messages.find(
+        { conversationId: String(conversation._id) },
+        { sort: { createdAt: 1 }, limit: 24 }
+    );
+
+    const memories = agent.memoryConfig?.enabled !== false
+        ? await retrieveRelevantMemories({
+              userId: user._id,
+              agentId: agent._id,
+              query: userText,
+              limit: agent.memoryConfig?.maxContextMemories || 8,
+          })
+        : [];
+
+    const availableTools = toolRegistry.getToolsForAgent({ agent, user });
+    const modelDeclarations = toolRegistry.toModelDeclarations(availableTools);
+    const systemInstruction = buildAgentSystemPrompt({ agent, memories, mode: "chat" });
+
+    const modelMessages = history.map((m) => ({
+        role: m.role === "assistant" ? "assistant" : "user",
+        content: m.content,
+    }));
+
+    const toolCallLog = [];
+    const generatedFiles = [];
+    let tokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+    let finalText = "";
+    let pendingApproval = null;
+
+    for (let step = 0; step < 5; step++) {
+        const res = await generateCompletion({
+            provider: agent.modelConfig?.provider || user.preferences?.defaultProvider || "auto",
+            model: agent.modelConfig?.model || user.preferences?.defaultModel,
+            systemInstruction,
+            messages: modelMessages,
+            tools: modelDeclarations,
+        });
+
+        tokenUsage.inputTokens += res.tokenUsage?.inputTokens || 0;
+        tokenUsage.outputTokens += res.tokenUsage?.outputTokens || 0;
+        tokenUsage.totalTokens += res.tokenUsage?.totalTokens || 0;
+
+        if (!res.toolCalls || res.toolCalls.length === 0) {
+            finalText = res.text || "";
+            break;
+        }
+
+        modelMessages.push({ role: "assistant", content: res.text || "", toolCalls: res.toolCalls });
+
+        for (const tc of res.toolCalls) {
+            const tool = toolRegistry.get(tc.name);
+            const perm = resolveToolPermission({ tool, agent, user });
+
+            if (perm.decision === PERMISSION.DENY) {
+                toolCallLog.push({ toolName: tc.name, summary: `Denied: ${perm.reason}` });
+                modelMessages.push({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: `Denied: ${perm.reason}` });
+                continue;
+            }
+
+            if (perm.decision === PERMISSION.APPROVAL_REQUIRED) {
+                // Spawn a background task paused in waiting_approval so user can approve from chat or tasks
+                const bgTask = await repos.tasks.create({
+                    userId: String(user._id),
+                    agentId: String(agent._id),
+                    conversationId: String(conversation._id),
+                    triggerSource: "chat",
+                    title: `${tc.name} (from chat)`,
+                    objective: userText,
+                    description: userText,
+                    status: STATES.WAITING_APPROVAL,
+                    currentStep: 1,
+                    executionLogs: [
+                        {
+                            type: "approval_requested",
+                            toolName: tc.name,
+                            message: `Requested human approval for "${tc.name}" from chat.`,
+                            timestamp: new Date().toISOString(),
+                        },
+                    ],
+                });
+
+                const approval = await repos.approvals.create({
+                    userId: String(user._id),
+                    taskId: String(bgTask._id),
+                    agentId: String(agent._id),
+                    stepNumber: 1,
+                    toolName: tc.name,
+                    requestedAction: `${agent.name} wants to run "${tc.name}"`,
+                    args: tc.args || {},
+                    reason: perm.reason,
+                    status: "pending",
+                    expiresAt: new Date(Date.now() + env.approvalTtlMs).toISOString(),
+                });
+
+                await saveTaskCheckpoint(bgTask._id, {
+                    currentStep: 1,
+                    messages: modelMessages,
+                    idempotencyKeys: [],
+                    pendingToolCall: {
+                        ...tc,
+                        stepNumber: 1,
+                        idempotencyKey: sha256(`${bgTask._id}:1:${tc.name}:${JSON.stringify(tc.args || {})}`),
+                        approvalId: approval._id,
+                    },
+                });
+                await repos.tasks.updateOne({ _id: bgTask._id }, { $set: { pendingApprovalId: approval._id } });
+
+                pendingApproval = approval;
+                emitToUser(user._id, "approval:created", approval);
+                await createNotification({
+                    userId: user._id,
+                    title: `Approval Required: ${tc.name}`,
+                    message: `${agent.name} needs confirmation to run ${tc.name}.`,
+                    category: "approval",
+                    relatedTaskId: bgTask._id,
+                    relatedApprovalId: approval._id,
+                    actionUrl: `/tasks/${bgTask._id}`,
+                });
+
+                toolCallLog.push({ toolName: tc.name, summary: `Awaiting approval (ID: ${approval._id})` });
+                finalText = `I have prepared **${tc.name}** and queued it for your approval before executing any external changes. Review and approve or reject it below.`;
+                break;
+            }
+
+            try {
+                const toolRes = await toolRegistry.executeTool({
+                    name: tc.name,
+                    args: tc.args,
+                    context: {
+                        userId: String(user._id),
+                        agentId: String(agent._id),
+                        conversationId: String(conversation._id),
+                        recordGeneratedFile: (f) => generatedFiles.push(f),
+                    },
+                });
+                toolCallLog.push({ toolName: tc.name, summary: toolRes.summary });
+                modelMessages.push({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: toolRes.output });
+            } catch (toolErr) {
+                toolCallLog.push({ toolName: tc.name, summary: `Error: ${toolErr.message}` });
+                modelMessages.push({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: `Error: ${toolErr.message}` });
+            }
+        }
+
+        if (pendingApproval) break;
+    }
+
+    const assistantMsg = await repos.messages.create({
+        conversationId: String(conversation._id),
+        userId: String(user._id),
+        agentId: String(agent._id),
+        role: "assistant",
+        content: finalText || "I have completed your request.",
+        toolCalls: toolCallLog,
+        generatedFiles,
+        approvalId: pendingApproval?._id || null,
+        memoryRefs: memories.map((m) => String(m._id)),
+        tokenUsage,
+    });
+
+    await repos.conversations.updateOne(
+        { _id: String(conversation._id) },
+        { $set: { updatedAt: new Date().toISOString() } }
+    );
+
+    if (agent.memoryConfig?.enabled !== false && agent.memoryConfig?.autoExtract !== false) {
+        await extractAndStoreMemories({
+            userId: user._id,
+            agentId: agent._id,
+            text: userText,
+            source: "conversation",
+            sourceId: conversation._id,
+            minImportance: user.preferences?.minMemoryImportance ?? 0.4,
+        }).catch(() => {});
+    }
+
+    await recordActivity({
+        userId: user._id,
+        agentId: agent._id,
+        eventType: "conversation.message",
+        description: `Conversation turn completed with ${agent.name}`,
+        metadata: { conversationId: conversation._id, toolsUsed: toolCallLog.length },
+    });
+
+    return {
+        userMessage: userMsg,
+        assistantMessage: assistantMsg,
+        approval: pendingApproval,
+        memoriesUsed: memories.map((m) => ({ _id: m._id, category: m.category, content: m.content })),
+    };
+}

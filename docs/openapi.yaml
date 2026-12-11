@@ -1,0 +1,261 @@
+openapi: 3.1.0
+info:
+  title: GreatBot Autonomous AI Agent Platform API
+  version: 1.0.0
+  description: REST API for managing persistent AI agents, long-term memory, background tasks, human approvals, schedules, integrations, files, notifications, and audit activity.
+servers:
+  - url: /api/v1
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+security:
+  - bearerAuth: []
+paths:
+  /auth/register:
+    post:
+      summary: Register a new user account
+      security: []
+      responses:
+        "201": { description: Account created with accessToken and HttpOnly refresh cookie }
+  /auth/login:
+    post:
+      summary: Authenticate with email and password
+      security: []
+      responses:
+        "200": { description: Authenticated session returned }
+  /auth/refresh:
+    post:
+      summary: Rotate access token using HttpOnly refresh cookie
+      security: []
+      responses:
+        "200": { description: Fresh accessToken returned }
+  /auth/logout:
+    post:
+      summary: Invalidate refresh cookie and session
+      responses:
+        "200": { description: Logged out }
+  /auth/me:
+    get:
+      summary: Get current authenticated user
+      responses:
+        "200": { description: Current user object }
+  /dashboard:
+    get:
+      summary: Get live workspace summary, stats, active tasks, pending approvals, and recent activity
+      responses:
+        "200": { description: Dashboard payload }
+  /users/profile:
+    get:
+      summary: Get user profile, server AI provider availability, and default tool policies
+      responses:
+        "200": { description: User profile and workspace catalog }
+    patch:
+      summary: Update display name
+      responses:
+        "200": { description: Profile updated }
+  /users/preferences:
+    patch:
+      summary: Update AI model routing, memory, notification, and tool policy preferences
+      responses:
+        "200": { description: Preferences updated }
+  /users/change-password:
+    post:
+      summary: Change account password and rotate tokenVersion
+      responses:
+        "200": { description: Password changed }
+  /agents:
+    get:
+      summary: List user agents
+      responses:
+        "200": { description: Agents list }
+    post:
+      summary: Create a persistent agent
+      responses:
+        "201": { description: Agent created }
+  /agents/{id}:
+    get:
+      summary: Get agent details
+      responses:
+        "200": { description: Agent details }
+    patch:
+      summary: Update agent configuration
+      responses:
+        "200": { description: Agent updated }
+    delete:
+      summary: Soft-delete agent
+      responses:
+        "200": { description: Agent deleted }
+  /agents/{id}/chat:
+    post:
+      summary: Send a message to an agent (persists conversation, runs tools, extracts memories)
+      responses:
+        "200": { description: Assistant reply and tool results }
+  /conversations:
+    get:
+      summary: List user conversations
+      responses:
+        "200": { description: Conversations list }
+  /conversations/{id}/messages:
+    get:
+      summary: List persistent messages in a conversation
+      responses:
+        "200": { description: Messages list }
+  /tasks:
+    get:
+      summary: List background and autonomous tasks
+      responses:
+        "200": { description: Tasks list }
+    post:
+      summary: Create and enqueue an autonomous background task
+      responses:
+        "201": { description: Task queued }
+  /tasks/{id}:
+    get:
+      summary: Get task details, step timeline, approvals, and generated files
+      responses:
+        "200": { description: Task detail payload }
+  /tasks/{id}/pause:
+    post:
+      summary: Pause a queued or running task
+      responses:
+        "200": { description: Task paused }
+  /tasks/{id}/resume:
+    post:
+      summary: Resume a paused or sleeping task
+      responses:
+        "200": { description: Task resumed and re-queued }
+  /tasks/{id}/cancel:
+    post:
+      summary: Cancel a task and expire pending approvals
+      responses:
+        "200": { description: Task cancelled }
+  /tasks/{id}/retry:
+    post:
+      summary: Retry a failed or cancelled task
+      responses:
+        "200": { description: Task re-queued }
+  /approvals:
+    get:
+      summary: List approval requests
+      responses:
+        "200": { description: Approvals list }
+  /approvals/{id}/approve:
+    post:
+      summary: Approve a gated action and resume the parent task
+      responses:
+        "200": { description: Approval granted }
+  /approvals/{id}/reject:
+    post:
+      summary: Reject a gated action and mark the parent task cancelled/failed
+      responses:
+        "200": { description: Approval rejected }
+  /memories:
+    get:
+      summary: List or search user memories
+      responses:
+        "200": { description: Memories list }
+    post:
+      summary: Create or deduplicate a memory entry
+      responses:
+        "201": { description: Memory stored }
+  /memories/{id}:
+    patch:
+      summary: Update a memory entry
+      responses:
+        "200": { description: Memory updated }
+    delete:
+      summary: Delete a memory entry
+      responses:
+        "200": { description: Memory deleted }
+  /schedules:
+    get:
+      summary: List recurring and one-time schedules
+      responses:
+        "200": { description: Schedules list }
+    post:
+      summary: Create a schedule
+      responses:
+        "201": { description: Schedule created }
+  /schedules/{id}/toggle:
+    post:
+      summary: Pause or resume a schedule
+      responses:
+        "200": { description: Schedule toggled }
+  /schedules/{id}/run-now:
+    post:
+      summary: Trigger a scheduled job immediately
+      responses:
+        "201": { description: Task enqueued }
+  /schedules/{id}:
+    delete:
+      summary: Delete a schedule
+      responses:
+        "200": { description: Schedule deleted }
+  /integrations:
+    get:
+      summary: List supported integrations and real server configuration status
+      responses:
+        "200": { description: Integrations list }
+  /integrations/{provider}/connect:
+    post:
+      summary: Initiate OAuth2 connection or save encrypted HTTP API config
+      responses:
+        "200": { description: Connection response }
+  /integrations/{provider}/test:
+    post:
+      summary: Run integration health check
+      responses:
+        "200": { description: Health check result }
+  /integrations/{provider}:
+    delete:
+      summary: Disconnect integration and wipe encrypted tokens
+      responses:
+        "200": { description: Disconnected }
+  /files:
+    get:
+      summary: List workspace files and generated reports
+      responses:
+        "200": { description: Files list }
+    post:
+      summary: Create a validated workspace text/markdown/json/csv file
+      responses:
+        "201": { description: File stored }
+  /files/{id}/download:
+    get:
+      summary: Download an authenticated file with strict tenant ownership check
+      responses:
+        "200": { description: File stream }
+  /files/{id}:
+    delete:
+      summary: Delete a workspace file
+      responses:
+        "200": { description: File deleted }
+  /activity:
+    get:
+      summary: List real-time audit activity events
+      responses:
+        "200": { description: Activity events }
+  /notifications:
+    get:
+      summary: List proactive notifications and unread count
+      responses:
+        "200": { description: Notifications list }
+  /notifications/{id}/read:
+    patch:
+      summary: Mark a notification as read
+      responses:
+        "200": { description: Notification updated }
+  /notifications/read-all:
+    post:
+      summary: Mark all notifications as read
+      responses:
+        "200": { description: All marked read }
+  /webhooks/{source}:
+    post:
+      summary: Receive HMAC-SHA256 signed external webhook events and optionally trigger tasks
+      security: []
+      responses:
+        "202": { description: Event accepted }

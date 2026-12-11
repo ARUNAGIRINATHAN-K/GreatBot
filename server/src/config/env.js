@@ -1,0 +1,60 @@
+import crypto from "node:crypto";
+import path from "node:path";
+import dotenv from "dotenv";
+
+dotenv.config();
+
+// Ephemeral in-memory fallback secrets when env vars are unset in local dev
+const ephemeralAccessSecret = crypto.randomBytes(32).toString("hex");
+const ephemeralRefreshSecret = crypto.randomBytes(32).toString("hex");
+const ephemeralEncryptionKey = crypto.randomBytes(32).toString("hex");
+const ephemeralWebhookSecret = crypto.randomBytes(32).toString("hex");
+
+const rootDir = process.cwd();
+const dataDir = path.resolve(process.env.GREATBOT_DATA_DIR || path.join(rootDir, ".greatbot-data"));
+
+export const env = {
+    nodeEnv: process.env.NODE_ENV || "development",
+    isProd: process.env.NODE_ENV === "production",
+    isTest: process.env.NODE_ENV === "test",
+    port: Number(process.env.PORT || 3000),
+    clientUrl: process.env.CLIENT_URL || "http://localhost:3000",
+    dataDir,
+    filesDir: path.join(dataDir, "files"),
+    mongodbUri: (process.env.MONGODB_URI || "").trim(),
+    redisUrl: (process.env.REDIS_URL || "").trim(),
+    jwtAccessSecret: process.env.JWT_ACCESS_SECRET || ephemeralAccessSecret,
+    jwtRefreshSecret: process.env.JWT_REFRESH_SECRET || ephemeralRefreshSecret,
+    jwtAccessTtl: process.env.JWT_ACCESS_TTL || "15m",
+    jwtRefreshTtl: process.env.JWT_REFRESH_TTL || "7d",
+    encryptionKey: process.env.ENCRYPTION_KEY || ephemeralEncryptionKey,
+    webhookSecret: process.env.WEBHOOK_SECRET || ephemeralWebhookSecret,
+
+    // AI Providers (server-side process.env only)
+    geminiApiKey: (process.env.GEMINI_API_KEY || "").trim(),
+    geminiModel: (process.env.GEMINI_MODEL || "gemini-4-hydrogen").trim(),
+    geminiEmbeddingModel: (process.env.GEMINI_EMBEDDING_MODEL || "gemini-embedding-2").trim(),
+    groqApiKey: (process.env.GROQ_API_KEY || "").trim(),
+    groqModel: (process.env.GROQ_MODEL || "llama-3.3-70b-versatile").trim(),
+    openaiApiKey: (process.env.OPENAI_API_KEY || "").trim(),
+    openaiModel: (process.env.OPENAI_MODEL || "gpt-4o-mini").trim(),
+    anthropicApiKey: (process.env.ANTHROPIC_API_KEY || "").trim(),
+    anthropicModel: (process.env.ANTHROPIC_MODEL || "claude-3-5-sonnet-latest").trim(),
+
+    // OAuth Integrations (server-side process.env only)
+    googleClientId: (process.env.GOOGLE_CLIENT_ID || "").trim(),
+    googleClientSecret: (process.env.GOOGLE_CLIENT_SECRET || "").trim(),
+    googleRedirectUri: (process.env.GOOGLE_REDIRECT_URI || "").trim(),
+    githubClientId: (process.env.GITHUB_CLIENT_ID || "").trim(),
+    githubClientSecret: (process.env.GITHUB_CLIENT_SECRET || "").trim(),
+    githubRedirectUri: (process.env.GITHUB_REDIRECT_URI || "").trim(),
+
+    // Runtime & Worker Limits
+    maxConcurrentTasksPerUser: Number(process.env.MAX_CONCURRENT_TASKS_PER_USER || 3),
+    maxTaskSteps: Number(process.env.MAX_TASK_STEPS || 12),
+    taskTimeoutMs: Number(process.env.TASK_TIMEOUT_MS || 600_000),
+    toolTimeoutMs: Number(process.env.TOOL_TIMEOUT_MS || 30_000),
+    approvalTtlMs: Number(process.env.APPROVAL_TTL_MS || 24 * 60 * 60 * 1000),
+    leaseDurationMs: Number(process.env.WORKER_LEASE_MS || 120_000),
+    schedulerPollMs: Number(process.env.SCHEDULER_POLL_MS || 15_000),
+};

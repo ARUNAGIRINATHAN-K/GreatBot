@@ -1,0 +1,138 @@
+import { createContext, useContext, useEffect, useState, useCallback, useRef } from "react";
+import { io } from "socket.io-client";
+import toast from "react-hot-toast";
+import { useAuth } from "./AuthContext.jsx";
+import { api, getAccessToken } from "../services/api.js";
+
+const SocketContext = createContext(null);
+
+export function SocketProvider({ children }) {
+    const { user } = useAuth();
+    const [connected, setConnected] = useState(false);
+    const [unreadNotifications, setUnreadNotifications] = useState(0);
+    const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+    const socketRef = useRef(null);
+    const listenersRef = useRef(new Map());
+
+    const refreshCounters = useCallback(async () => {
+        if (!user) {
+            setUnreadNotifications(0);
+            setPendingApprovalsCount(0);
+            return;
+        }
+        try {
+            const [notifRes, appRes] = await Promise.all([
+                api.get("/notifications?unread=1"),
+                api.get("/approvals?status=pending"),
+            ]);
+            setUnreadNotifications(notifRes.data.unreadCount || 0);
+            setPendingApprovalsCount((appRes.data.approvals || []).length);
+        } catch {
+            // Silent background badge refresh
+        }
+    }, [user]);
+
+    const subscribe = useCallback((eventName, handler) => {
+        if (!listenersRef.current.has(eventName)) {
+            listenersRef.current.set(eventName, new Set());
+        }
+        listenersRef.current.get(eventName).add(handler);
+        return () => {
+            listenersRef.current.get(eventName)?.delete(handler);
+        };
+    }, []);
+
+    const dispatchLocal = useCallback((eventName, payload) => {
+        const set = listenersRef.current.get(eventName);
+        if (!set) return;
+        for (const fn of set) {
+            try {
+                fn(payload);
+            } catch {
+                // Isolate listener errors
+            }
+        }
+    }, []);
+
+    useEffect(() => {
+        if (!user) {
+            socketRef.current?.disconnect();
+            socketRef.current = null;
+            setConnected(false);
+            setUnreadNotifications(0);
+            setPendingApprovalsCount(0);
+            return;
+        }
+
+        refreshCounters();
+
+        const token = getAccessToken();
+        if (!token) return;
+
+        const socket = io({
+            path: "/socket.io",
+            auth: { token },
+            reconnection: true,
+            reconnectionAttempts: 10,
+            reconnectionDelay: 1500,
+        });
+        socketRef.current = socket;
+
+        socket.on("connect", () => setConnected(true));
+        socket.on("disconnect", () => setConnected(false));
+
+        const events = [
+            "task:updated",
+            "task:step",
+            "approval:created",
+            "approval:resolved",
+            "notification:created",
+            "activity:created",
+            "schedule:triggered",
+        ];
+
+        for (const ev of events) {
+            socket.on(ev, (payload) => {
+                dispatchLocal(ev, payload);
+                if (ev === "notification:created") {
+                    setUnreadNotifications((c) => c + 1);
+                    if (payload?.title) {
+                        toast(payload.title, { icon: payload.category === "approval" ? "⚠️" : "🔔" });
+                    }
+                } else if (ev === "approval:created") {
+                    setPendingApprovalsCount((c) => c + 1);
+                } else if (ev === "approval:resolved") {
+                    setPendingApprovalsCount((c) => Math.max(0, c - 1));
+                }
+            });
+        }
+
+        return () => {
+            socket.disconnect();
+            socketRef.current = null;
+            setConnected(false);
+        };
+    }, [user, refreshCounters, dispatchLocal]);
+
+    return (
+        <SocketContext.Provider
+            value={{
+                connected,
+                unreadNotifications,
+                setUnreadNotifications,
+                pendingApprovalsCount,
+                setPendingApprovalsCount,
+                refreshCounters,
+                subscribe,
+            }}
+        >
+            {children}
+        </SocketContext.Provider>
+    );
+}
+
+export function useSocket() {
+    const ctx = useContext(SocketContext);
+    if (!ctx) throw new Error("useSocket must be used inside SocketProvider");
+    return ctx;
+}

@@ -1,9 +1,9 @@
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { LoadingState } from "../ui/LoadingState.jsx";
-import { DUMMY_USER } from "../../assets/assets.js";
+import { useAuth } from "../../context/AuthContext.jsx";
 
-export function ProtectedRoute() {
-    const { user, loading } = { user: DUMMY_USER, loading: false };
+export function ProtectedRoute({ children }) {
+    const { user, loading } = useAuth();
     const location = useLocation();
 
     if (loading) {
@@ -18,5 +18,5 @@ export function ProtectedRoute() {
         return <Navigate to="/login" state={{ from: location }} replace />;
     }
 
-    return <Outlet />;
+    return children || <Outlet />;
 }
