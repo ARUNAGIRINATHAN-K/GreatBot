@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import os from "node:os";
 import path from "node:path";
 import dotenv from "dotenv";
 
@@ -10,15 +11,27 @@ const ephemeralRefreshSecret = crypto.randomBytes(32).toString("hex");
 const ephemeralEncryptionKey = crypto.randomBytes(32).toString("hex");
 const ephemeralWebhookSecret = crypto.randomBytes(32).toString("hex");
 
+const isVercel = process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
 const rootDir = process.cwd();
-const dataDir = path.resolve(process.env.GREATBOT_DATA_DIR || path.join(rootDir, ".greatbot-data"));
+const defaultDataDir = isVercel ? path.join(os.tmpdir(), "greatbot-data") : path.join(rootDir, ".greatbot-data");
+const dataDir = path.resolve(process.env.GREATBOT_DATA_DIR || defaultDataDir);
+
+function resolveClientUrl() {
+    if (process.env.CLIENT_URL) return process.env.CLIENT_URL.trim();
+    const vercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
+    if (vercelHost) {
+        return vercelHost.startsWith("http") ? vercelHost : `https://${vercelHost}`;
+    }
+    return "http://localhost:3000";
+}
 
 export const env = {
     nodeEnv: process.env.NODE_ENV || "development",
     isProd: process.env.NODE_ENV === "production",
     isTest: process.env.NODE_ENV === "test",
+    isVercel,
     port: Number(process.env.PORT || 3000),
-    clientUrl: process.env.CLIENT_URL || "http://localhost:3000",
+    clientUrl: resolveClientUrl(),
     dataDir,
     filesDir: path.join(dataDir, "files"),
     mongodbUri: (process.env.MONGODB_URI || "").trim(),

@@ -11,10 +11,16 @@ import { recordActivity } from "../modules/activity/activityService.js";
 
 const router = express.Router();
 
+function getRequestOrigin(req) {
+    const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "http").split(",")[0].trim();
+    const host = String(req.headers["x-forwarded-host"] || req.get("host") || "").split(",")[0].trim();
+    return host ? `${proto}://${host}` : "";
+}
+
 // OAuth callback endpoint (validated via single-use state token)
 router.get("/:provider/callback", async (req, res) => {
     try {
-        const originUrl = `${req.protocol}://${req.get("host")}`;
+        const originUrl = getRequestOrigin(req);
         await handleOAuthCallback({
             provider: req.params.provider,
             code: String(req.query.code || ""),
@@ -40,7 +46,7 @@ router.get("/", async (req, res, next) => {
 
 router.post("/:provider/connect", async (req, res, next) => {
     try {
-        const originUrl = `${req.protocol}://${req.get("host")}`;
+        const originUrl = getRequestOrigin(req);
         const result = await startIntegrationConnect({
             userId: req.user.id,
             provider: req.params.provider,

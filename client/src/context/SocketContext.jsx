@@ -69,17 +69,19 @@ export function SocketProvider({ children }) {
         const token = getAccessToken();
         if (!token) return;
 
-        const socket = io({
+        const socketUrl = import.meta.env.VITE_SOCKET_URL || undefined;
+        const socket = io(socketUrl, {
             path: "/socket.io",
             auth: { token },
             reconnection: true,
-            reconnectionAttempts: 10,
-            reconnectionDelay: 1500,
+            reconnectionAttempts: 3,
+            reconnectionDelay: 2000,
         });
         socketRef.current = socket;
 
         socket.on("connect", () => setConnected(true));
         socket.on("disconnect", () => setConnected(false));
+        socket.on("connect_error", () => setConnected(false));
 
         const events = [
             "task:updated",

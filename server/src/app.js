@@ -11,13 +11,16 @@ import { apiRateLimiter } from "./middleware/rateLimit.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import apiV1Routes from "./routes/index.js";
 
-function isAllowedOrigin(origin) {
+function isAllowedOrigin(origin, req) {
     if (!origin) return true;
     if (origin === env.clientUrl) return true;
     try {
         const parsed = new URL(origin);
+        const requestHost = req?.headers?.["x-forwarded-host"] || req?.headers?.host;
+        if (requestHost && parsed.host === requestHost) return true;
         if (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") return true;
         if (parsed.hostname.endsWith(".run.app")) return true;
+        if (parsed.hostname.endsWith(".vercel.app")) return true;
     } catch {
         return false;
     }
@@ -37,12 +40,12 @@ export function createApp() {
     );
 
     app.use(
-        cors({
-            origin: (origin, callback) => {
-                if (isAllowedOrigin(origin)) return callback(null, true);
-                return callback(null, false);
-            },
-            credentials: true,
+        cors((req, callback) => {
+            const origin = req.headers.origin;
+            if (isAllowedOrigin(origin, req)) {
+                return callback(null, { origin: true, credentials: true });
+            }
+            return callback(null, { origin: false });
         })
     );
 
@@ -51,16 +54,15 @@ export function createApp() {
     app.use(cookieParser());
     app.use(blockNoSqlInjection);
 
-    // Health and readiness probes
-    app.get("/health", (_req, res) => {
+    const handleHealth = (_req, res) => {
         res.json({
             status: "ok",
             service: "greatbot-api",
             timestamp: new Date().toISOString(),
         });
-    });
+    };
 
-    app.get("/ready", (_req, res) => {
+    const handleReady = (_req, res) => {
         const providers = getProviderCatalog();
         res.json({
             status: "ready",
@@ -69,7 +71,13 @@ export function createApp() {
             aiProvidersConfigured: providers.filter((p) => p.configured).map((p) => p.id),
             timestamp: new Date().toISOString(),
         });
-    });
+    };
+
+    // Health and readiness probes (root and /api-prefixed aliases)
+    app.get("/health", handleHealth);
+    app.get("/api/health", handleHealth);
+    app.get("/ready", handleReady);
+    app.get("/api/ready", handleReady);
 
     // Versioned REST API
     app.use("/api/v1", apiRateLimiter, apiV1Routes);

@@ -1,5 +1,17 @@
 # Deployment Guide
 
+## Vercel Multi-Service Deployment (`vercel.json`)
+
+This repository is configured at the root with `vercel.json` using Vercel Services (`client` on Vite and `server` on Express via `server/src/vercel.js`).
+
+- **Public routing**: `/api/(.*)`, `/health`, and `/ready` route to `server`; all other paths `/(.*)` route to `client` under one shared domain.
+- **Local multi-service testing**: Run `vercel dev` from the repository root to run both services together with Vercel routing.
+- **Required production environment variables on Vercel**:
+  - `MONGODB_URI` (persistent database — required on Vercel since serverless `/tmp` storage is ephemeral)
+  - `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `ENCRYPTION_KEY`, `WEBHOOK_SECRET`
+  - At least one AI provider key (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY`)
+  - Optional: `REDIS_URL` paired with a dedicated external worker process (`npm run worker`) for long-running BullMQ background jobs, plus `VITE_SOCKET_URL` if hosting a separate persistent Socket.IO server.
+
 ## Production Docker Compose
 
 GreatBot ships with `docker-compose.yml`, `server/Dockerfile`, and `client/Dockerfile` to run MongoDB, Redis, the Express/Socket.IO API server, and a dedicated BullMQ worker.
