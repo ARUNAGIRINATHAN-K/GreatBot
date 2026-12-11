@@ -1,6 +1,18 @@
 import { useState, useEffect, useCallback } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Plus, ListChecks, Play, RotateCcw, Ban, Trash2, ExternalLink, PauseCircle, PlayCircle } from "lucide-react";
+import {
+    Plus,
+    ListChecks,
+    Play,
+    RotateCcw,
+    Ban,
+    Trash2,
+    ExternalLink,
+    PauseCircle,
+    PlayCircle,
+    Users,
+    X,
+} from "lucide-react";
 import toast from "react-hot-toast";
 import { AppLayout } from "../components/layout/AppLayout.jsx";
 import { Button } from "../components/ui/Button.jsx";
@@ -34,10 +46,12 @@ export function TasksPage() {
 
     // Create modal
     const [showCreate, setShowCreate] = useState(searchParams.get("new") === "1");
+    const [orchestrationMode, setOrchestrationMode] = useState("single");
     const [botId, setBotId] = useState(searchParams.get("botId") || "");
     const [title, setTitle] = useState("");
     const [description, setDescription] = useState("");
     const [priority, setPriority] = useState("normal");
+    const [subtasksDraft, setSubtasksDraft] = useState([]);
     const [creating, setCreating] = useState(false);
 
     // Delete confirm
@@ -87,6 +101,29 @@ export function TasksPage() {
         }
     };
 
+    const addSubtaskRow = () => {
+        const nextIdx = subtasksDraft.length;
+        const defaultAgent = bots[nextIdx % Math.max(1, bots.length)]?._id || botId;
+        setSubtasksDraft((prev) => [
+            ...prev,
+            {
+                key: `sub_${Date.now()}_${nextIdx}`,
+                title: "",
+                objective: "",
+                agentId: defaultAgent,
+                dependsOnKey: prev.length > 0 ? prev[prev.length - 1].key : "",
+            },
+        ]);
+    };
+
+    const updateSubtaskRow = (index, field, value) => {
+        setSubtasksDraft((prev) => prev.map((row, idx) => (idx === index ? { ...row, [field]: value } : row)));
+    };
+
+    const removeSubtaskRow = (index) => {
+        setSubtasksDraft((prev) => prev.filter((_, idx) => idx !== index));
+    };
+
     const handleCreateTask = async (e) => {
         e.preventDefault();
         if (!botId) {
@@ -99,17 +136,38 @@ export function TasksPage() {
         }
         setCreating(true);
         try {
-            const { data } = await api.post("/tasks", {
+            const payload = {
                 agentId: botId,
                 title: title.trim() || undefined,
                 objective: description.trim(),
                 description: description.trim(),
                 priority,
-            });
+                orchestrationMode,
+            };
+
+            if (orchestrationMode === "multi_agent" && subtasksDraft.length > 0) {
+                payload.subtasks = subtasksDraft
+                    .filter((s) => s.title.trim())
+                    .map((s) => ({
+                        key: s.key,
+                        title: s.title.trim(),
+                        objective: (s.objective || s.title).trim(),
+                        agentId: s.agentId || botId,
+                        dependsOnKeys: s.dependsOnKey ? [s.dependsOnKey] : [],
+                    }));
+            }
+
+            const { data } = await api.post("/tasks", payload);
             setTitle("");
             setDescription("");
+            setSubtasksDraft([]);
+            setOrchestrationMode("single");
             closeCreate();
-            toast.success("Autonomous task queued!");
+            toast.success(
+                orchestrationMode === "multi_agent"
+                    ? "Multi-agent coordinated objective queued!"
+                    : "Autonomous task queued!"
+            );
             navigate(`/tasks/${data.task._id}`);
         } catch (err) {
             toast.error(err.message || "Failed to create task.");
@@ -150,7 +208,20 @@ export function TasksPage() {
             header: "Task",
             render: (row) => (
                 <div className="max-w-xs sm:max-w-sm">
-                    <p className="text-zinc-100 truncate">{row.title}</p>
+                    <div className="flex items-center gap-2">
+                        <p className="text-zinc-100 truncate">{row.title}</p>
+                        {row.orchestrationMode === "multi_agent" && (
+                            <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30 text-[10px] font-medium shrink-0 inline-flex items-center gap-1">
+                                <Users className="size-2.5" />
+                                Multi-Agent
+                            </span>
+                        )}
+                        {row.parentTaskId && (
+                            <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 text-[10px] shrink-0">
+                                Subtask
+                            </span>
+                        )}
+                    </div>
                     <p className="text-xs text-zinc-400 truncate">{row.objective || row.description}</p>
                 </div>
             ),
@@ -168,7 +239,14 @@ export function TasksPage() {
         {
             key: "status",
             header: "Status",
-            render: (row) => <StatusBadge status={row.status} />,
+            render: (row) => (
+                <div className="flex items-center gap-2">
+                    <StatusBadge status={row.status} />
+                    {typeof row.progress === "number" && row.progress > 0 && row.progress < 100 && (
+                        <span className="text-[11px] text-zinc-500">{row.progress}%</span>
+                    )}
+                </div>
+            ),
         },
         {
             key: "createdAt",
@@ -227,7 +305,7 @@ export function TasksPage() {
     return (
         <AppLayout
             title="Tasks & Goals"
-            subtitle="Delegate multi-step objectives to background workers and track live progress."
+            subtitle="Delegate single-agent tasks or coordinate multi-agent objectives with subtask dependencies."
             actions={
                 <Button size="sm" onClick={() => setShowCreate(true)}>
                     <Plus className="size-3.5" />
@@ -255,7 +333,7 @@ export function TasksPage() {
                 <EmptyState
                     icon={ListChecks}
                     title="No tasks found"
-                    description={filter === "all" ? "Create a task and assign it to one of your agents to begin autonomous execution." : `No ${filter.replace("_", " ")} tasks right now.`}
+                    description={filter === "all" ? "Create a single-agent task or a multi-agent coordinated objective to begin autonomous execution." : `No ${filter.replace("_", " ")} tasks right now.`}
                     action={
                         <Button size="sm" onClick={() => setShowCreate(true)}>
                             <Plus className="size-3.5" />
@@ -267,7 +345,13 @@ export function TasksPage() {
                 <Table columns={columns} data={tasks} onRowClick={(row) => navigate(`/tasks/${row._id}`)} />
             )}
 
-            <Modal open={showCreate} onClose={closeCreate} title="Create New Task" description="Select an agent and define the autonomous objective.">
+            <Modal
+                open={showCreate}
+                onClose={closeCreate}
+                title="Create Task or Multi-Agent Objective"
+                description="Assign to a single agent or coordinate dependent subtasks across multiple agents."
+                size="lg"
+            >
                 {bots.length === 0 ? (
                     <div className="text-center py-4 space-y-3">
                         <p className="text-xs text-zinc-400">You need at least one active agent before creating a task.</p>
@@ -277,8 +361,39 @@ export function TasksPage() {
                     </div>
                 ) : (
                     <form onSubmit={handleCreateTask} className="space-y-4">
+                        {/* Mode Toggle */}
+                        <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-zinc-950 border border-zinc-800">
+                            <button
+                                type="button"
+                                onClick={() => setOrchestrationMode("single")}
+                                className={`py-2 px-3 rounded-lg text-xs font-medium transition cursor-pointer ${
+                                    orchestrationMode === "single"
+                                        ? "bg-zinc-800 text-zinc-100"
+                                        : "text-zinc-400 hover:text-zinc-200"
+                                }`}
+                            >
+                                Single Agent Task
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setOrchestrationMode("multi_agent")}
+                                className={`py-2 px-3 rounded-lg text-xs font-medium transition cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                                    orchestrationMode === "multi_agent"
+                                        ? "bg-blue-500/20 text-blue-200 border border-blue-500/30"
+                                        : "text-zinc-400 hover:text-zinc-200"
+                                }`}
+                            >
+                                <Users className="size-3.5" />
+                                Multi-Agent Objective
+                            </button>
+                        </div>
+
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <Select label="Assigned Agent *" value={botId} onChange={(e) => setBotId(e.target.value)}>
+                            <Select
+                                label={orchestrationMode === "multi_agent" ? "Lead Coordinator Agent *" : "Assigned Agent *"}
+                                value={botId}
+                                onChange={(e) => setBotId(e.target.value)}
+                            >
                                 {bots.map((b) => (
                                     <option key={b._id} value={b._id}>
                                         {b.name}
@@ -293,16 +408,79 @@ export function TasksPage() {
                             </Select>
                         </div>
 
-                        <Input label="Task Title (Optional)" placeholder="e.g. Compare AI CRM tools and export CSV" value={title} onChange={(e) => setTitle(e.target.value)} />
+                        <Input
+                            label="Task Title (Optional)"
+                            placeholder="e.g. Market Research + Executive PDF Report"
+                            value={title}
+                            onChange={(e) => setTitle(e.target.value)}
+                        />
 
                         <Textarea
                             label="Objective & Instructions *"
-                            rows={5}
-                            placeholder="Describe the goal, websites or APIs to check, and any downloadable report format (MD, CSV, TXT, JSON) you want generated..."
+                            rows={4}
+                            placeholder="Describe the goal, research sources, and any deliverables (MD, PDF, DOCX, CSV, JSON, HTML, or Images)..."
                             value={description}
                             onChange={(e) => setDescription(e.target.value)}
                             required
                         />
+
+                        {orchestrationMode === "multi_agent" && (
+                            <div className="space-y-2.5 p-3 rounded-xl bg-zinc-950 border border-zinc-800">
+                                <div className="flex items-center justify-between">
+                                    <div>
+                                        <p className="text-xs font-semibold text-zinc-200">Agent-Specific Subtasks (Optional)</p>
+                                        <p className="text-[11px] text-zinc-500">Leave empty for automatic decomposition, or define custom subtasks with dependencies.</p>
+                                    </div>
+                                    <Button type="button" variant="outline" size="sm" onClick={addSubtaskRow}>
+                                        <Plus className="size-3" />
+                                        Add Subtask
+                                    </Button>
+                                </div>
+
+                                {subtasksDraft.map((sub, idx) => (
+                                    <div key={sub.key} className="p-2.5 rounded-xl bg-zinc-900 border border-zinc-800 space-y-2">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="text-[11px] font-semibold text-zinc-400">Subtask #{idx + 1}</span>
+                                            <button
+                                                type="button"
+                                                onClick={() => removeSubtaskRow(idx)}
+                                                aria-label={`Remove subtask ${idx + 1}`}
+                                                className="text-zinc-500 hover:text-rose-400 cursor-pointer"
+                                            >
+                                                <X className="size-3.5" />
+                                            </button>
+                                        </div>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                            <Input
+                                                placeholder="Subtask title..."
+                                                value={sub.title}
+                                                onChange={(e) => updateSubtaskRow(idx, "title", e.target.value)}
+                                            />
+                                            <Select value={sub.agentId} onChange={(e) => updateSubtaskRow(idx, "agentId", e.target.value)}>
+                                                {bots.map((b) => (
+                                                    <option key={b._id} value={b._id}>
+                                                        Agent: {b.name}
+                                                    </option>
+                                                ))}
+                                            </Select>
+                                        </div>
+                                        {idx > 0 && (
+                                            <Select
+                                                value={sub.dependsOnKey}
+                                                onChange={(e) => updateSubtaskRow(idx, "dependsOnKey", e.target.value)}
+                                            >
+                                                <option value="">No dependency (run in parallel)</option>
+                                                {subtasksDraft.slice(0, idx).map((prevSub, pIdx) => (
+                                                    <option key={prevSub.key} value={prevSub.key}>
+                                                        Depends on Subtask #{pIdx + 1}: {prevSub.title || "Untitled"}
+                                                    </option>
+                                                ))}
+                                            </Select>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        )}
 
                         <div className="flex justify-end gap-2 pt-2">
                             <Button variant="outline" onClick={closeCreate} disabled={creating}>

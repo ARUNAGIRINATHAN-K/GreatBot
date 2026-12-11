@@ -11,6 +11,8 @@ import { BotChatPage } from "./pages/BotChatPage.jsx";
 import { TasksPage } from "./pages/TasksPage.jsx";
 import { TaskDetailPage } from "./pages/TaskDetailPage.jsx";
 import { FilesPage } from "./pages/FilesPage.jsx";
+import { ResearchReportsPage } from "./pages/ResearchReportsPage.jsx";
+import { ModelsProvidersPage } from "./pages/ModelsProvidersPage.jsx";
 import { MemoryPage } from "./pages/MemoryPage.jsx";
 import { SchedulesPage } from "./pages/SchedulesPage.jsx";
 import { IntegrationsPage } from "./pages/IntegrationsPage.jsx";
@@ -136,6 +138,22 @@ export default function App() {
                             element={
                                 <ProtectedRoute>
                                     <FilesPage />
+                                </ProtectedRoute>
+                            }
+                        />
+                        <Route
+                            path="/reports"
+                            element={
+                                <ProtectedRoute>
+                                    <ResearchReportsPage />
+                                </ProtectedRoute>
+                            }
+                        />
+                        <Route
+                            path="/models"
+                            element={
+                                <ProtectedRoute>
+                                    <ModelsProvidersPage />
                                 </ProtectedRoute>
                             }
                         />

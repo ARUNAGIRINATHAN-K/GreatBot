@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Plus, Bot as BotIcon, MessageSquare, Play, MoreVertical, Trash2, Pencil, PauseCircle, PlayCircle } from "lucide-react";
+import { Plus, Bot as BotIcon, MessageSquare, Play, MoreVertical, Trash2, Pencil, PauseCircle, PlayCircle, Activity } from "lucide-react";
 import toast from "react-hot-toast";
 import { AppLayout } from "../components/layout/AppLayout.jsx";
 import { Card } from "../components/ui/Card.jsx";
@@ -67,6 +67,7 @@ export function BotsPage() {
         if (tools.browserAutomation) list.push("Browser");
         if (tools.apiRequests) list.push("HTTP API");
         if (tools.reportGeneration) list.push("Reports");
+        if (tools.imageGeneration) list.push("Image Gen");
         if (tools.memoryTools !== false) list.push("Memory");
         if (tools.integrations) list.push("Integrations");
         return list;
@@ -138,6 +139,11 @@ export function BotsPage() {
                                                             label: "View details",
                                                             icon: BotIcon,
                                                             onClick: () => setDetailBot(bot),
+                                                        },
+                                                        {
+                                                            label: "View activity",
+                                                            icon: Activity,
+                                                            onClick: () => navigate(`/activity?agentId=${bot._id}`),
                                                         },
                                                         {
                                                             label: "Edit configuration",

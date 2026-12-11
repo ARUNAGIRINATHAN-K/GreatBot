@@ -54,6 +54,17 @@ export const env = {
     anthropicApiKey: (process.env.ANTHROPIC_API_KEY || "").trim(),
     anthropicModel: (process.env.ANTHROPIC_MODEL || "claude-3-5-sonnet-latest").trim(),
 
+    // Dedicated Image Generation Providers (server-side process.env only)
+    openaiImageModel: (process.env.OPENAI_IMAGE_MODEL || "gpt-image-1").trim(),
+    geminiImageModel: (process.env.GEMINI_IMAGE_MODEL || "gemini-3.1-flash-lite-image").trim(),
+    stabilityApiKey: (process.env.STABILITY_API_KEY || "").trim(),
+    stabilityImageModel: (process.env.STABILITY_IMAGE_MODEL || "stable-image-core").trim(),
+
+    // Optional Web Search Providers (server-side process.env only)
+    tavilyApiKey: (process.env.TAVILY_API_KEY || "").trim(),
+    serperApiKey: (process.env.SERPER_API_KEY || "").trim(),
+    braveSearchApiKey: (process.env.BRAVE_SEARCH_API_KEY || "").trim(),
+
     // OAuth Integrations (server-side process.env only)
     googleClientId: (process.env.GOOGLE_CLIENT_ID || "").trim(),
     googleClientSecret: (process.env.GOOGLE_CLIENT_SECRET || "").trim(),
@@ -63,7 +74,9 @@ export const env = {
     githubRedirectUri: (process.env.GITHUB_REDIRECT_URI || "").trim(),
 
     // Runtime & Worker Limits
-    maxConcurrentTasksPerUser: Number(process.env.MAX_CONCURRENT_TASKS_PER_USER || 3),
+    maxConcurrentTasksPerUser: Number(process.env.MAX_CONCURRENT_TASKS_PER_USER || 6),
+    maxSubtasksPerParent: Number(process.env.MAX_SUBTASKS_PER_PARENT || 8),
+    maxDelegationDepth: Number(process.env.MAX_DELEGATION_DEPTH || 2),
     maxTaskSteps: Number(process.env.MAX_TASK_STEPS || 12),
     taskTimeoutMs: Number(process.env.TASK_TIMEOUT_MS || 600_000),
     toolTimeoutMs: Number(process.env.TOOL_TIMEOUT_MS || 30_000),

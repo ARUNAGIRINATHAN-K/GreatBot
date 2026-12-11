@@ -11,6 +11,8 @@ import approvalsRoutes from "./approvals.routes.js";
 import activityRoutes from "./activity.routes.js";
 import notificationsRoutes from "./notifications.routes.js";
 import filesRoutes from "./files.routes.js";
+import reportsRoutes from "./reports.routes.js";
+import modelsRoutes from "./models.routes.js";
 import dashboardRoutes from "./dashboard.routes.js";
 import webhooksRoutes from "./webhooks.routes.js";
 
@@ -28,6 +30,8 @@ router.use("/approvals", approvalsRoutes);
 router.use("/activity", activityRoutes);
 router.use("/notifications", notificationsRoutes);
 router.use("/files", filesRoutes);
+router.use("/reports", reportsRoutes);
+router.use("/models", modelsRoutes);
 router.use("/dashboard", dashboardRoutes);
 router.use("/webhooks", webhooksRoutes);
 

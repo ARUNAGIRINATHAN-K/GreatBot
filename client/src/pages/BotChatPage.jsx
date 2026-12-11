@@ -14,6 +14,8 @@ import {
     Check,
     X,
     Brain,
+    Search,
+    Paperclip,
 } from "lucide-react";
 import toast from "react-hot-toast";
 import { AppLayout } from "../components/layout/AppLayout.jsx";
@@ -23,26 +25,35 @@ import { EmptyState } from "../components/ui/EmptyState.jsx";
 import { ConfirmDialog } from "../components/ui/Modal.jsx";
 import { Markdown } from "../components/ui/Markdown.jsx";
 import { BotAvatar, formatBytes } from "../utils/botIcons.jsx";
-import { api, downloadAuthenticatedFile } from "../services/api.js";
+import { api, downloadAuthenticatedFile, getAccessToken } from "../services/api.js";
 import { useSocket } from "../context/SocketContext.jsx";
 
 export function BotChatPage() {
     const { botId } = useParams();
     const navigate = useNavigate();
     const { refreshCounters } = useSocket();
+    const fileInputRef = useRef(null);
     const [bot, setBot] = useState(null);
     const [messages, setMessages] = useState([]);
     const [pendingApprovals, setPendingApprovals] = useState([]);
     const [input, setInput] = useState("");
+    const [searchQuery, setSearchQuery] = useState("");
+    const [attachedFiles, setAttachedFiles] = useState([]);
+    const [uploadingAttachment, setUploadingAttachment] = useState(false);
     const [loading, setLoading] = useState(true);
     const [sending, setSending] = useState(false);
+    const [streamText, setStreamText] = useState("");
+    const [streamStatus, setStreamStatus] = useState("");
     const [escalating, setEscalating] = useState(false);
     const [showClearConfirm, setShowClearConfirm] = useState(false);
     const bottomRef = useRef(null);
 
-    const loadChat = useCallback(async () => {
+    const loadChat = useCallback(async (q = "") => {
         try {
-            const { data } = await api.get(`/conversations/agent/${botId}`);
+            const url = q.trim()
+                ? `/conversations/agent/${botId}?q=${encodeURIComponent(q.trim())}`
+                : `/conversations/agent/${botId}`;
+            const { data } = await api.get(url);
             setBot(data.agent);
             setMessages(data.messages || []);
             setPendingApprovals(data.pendingApprovals || []);
@@ -54,42 +65,135 @@ export function BotChatPage() {
     }, [botId]);
 
     useEffect(() => {
-        loadChat();
-    }, [loadChat]);
+        const timer = setTimeout(() => loadChat(searchQuery), searchQuery ? 250 : 0);
+        return () => clearTimeout(timer);
+    }, [loadChat, searchQuery]);
 
     useEffect(() => {
         bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-    }, [messages, sending]);
+    }, [messages, sending, streamText]);
+
+    const handleAttachUpload = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        setUploadingAttachment(true);
+        try {
+            const formData = new FormData();
+            formData.append("file", file);
+            formData.append("folder", "chat-attachments");
+            const { data } = await api.post("/files/upload", formData, {
+                headers: { "Content-Type": "multipart/form-data" },
+            });
+            setAttachedFiles((prev) => [...prev, data.file]);
+            toast.success(`Attached "${data.file.originalName}"`);
+        } catch (err) {
+            toast.error(err.message || "Failed to attach file.");
+        } finally {
+            setUploadingAttachment(false);
+            if (fileInputRef.current) fileInputRef.current.value = "";
+        }
+    };
 
     const handleSend = async (e) => {
         e.preventDefault();
         const text = input.trim();
         if (!text || sending) return;
 
+        const currentAttachments = [...attachedFiles];
         setInput("");
+        setAttachedFiles([]);
+        setStreamText("");
+        setStreamStatus("Connecting...");
+
         const optimisticId = `temp-${Date.now()}`;
         setMessages((prev) => [
             ...prev,
-            { _id: optimisticId, role: "user", content: text, createdAt: new Date().toISOString() },
+            {
+                _id: optimisticId,
+                role: "user",
+                content: text,
+                attachments: currentAttachments.map((f) => ({ fileId: f._id, name: f.originalName, size: f.size })),
+                createdAt: new Date().toISOString(),
+            },
         ]);
         setSending(true);
 
         try {
-            const { data } = await api.post(`/conversations/agent/${botId}/messages`, { content: text });
-            setMessages((prev) => [
-                ...prev.filter((m) => m._id !== optimisticId),
-                data.userMessage,
-                data.assistantMessage,
-            ]);
-            if (data.approval) {
-                setPendingApprovals((prev) => [data.approval, ...prev]);
+            const token = getAccessToken();
+            const response = await fetch(`/api/v1/conversations/agent/${botId}/messages/stream`, {
+                method: "POST",
+                credentials: "include",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-Requested-With": "GreatBot-Client",
+                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify({
+                    content: text,
+                    attachmentIds: currentAttachments.map((f) => f._id),
+                }),
+            });
+
+            if (!response.ok || !response.body) {
+                const errJson = await response.json().catch(() => ({}));
+                throw new Error(errJson.error || `Request failed (${response.status})`);
+            }
+
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+            let finalPayload = null;
+
+            while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true });
+
+                const frames = buffer.split("\n\n");
+                buffer = frames.pop() || "";
+
+                for (const frame of frames) {
+                    const eventMatch = frame.match(/^event:\s*(.+)$/m);
+                    const dataMatch = frame.match(/^data:\s*(.+)$/m);
+                    if (!eventMatch || !dataMatch) continue;
+                    const eventName = eventMatch[1].trim();
+                    const payload = JSON.parse(dataMatch[1]);
+
+                    if (eventName === "chunk") {
+                        setStreamText((prev) => prev + (payload.delta || ""));
+                    } else if (eventName === "status") {
+                        setStreamStatus(payload.message || "Reasoning...");
+                    } else if (eventName === "tool") {
+                        setStreamStatus(`${payload.toolName}: ${payload.summary || payload.status}`);
+                    } else if (eventName === "error") {
+                        throw new Error(payload.error || "Streaming error");
+                    } else if (eventName === "done") {
+                        finalPayload = payload;
+                    }
+                }
+            }
+
+            if (finalPayload) {
+                setMessages((prev) => [
+                    ...prev.filter((m) => m._id !== optimisticId),
+                    finalPayload.userMessage,
+                    finalPayload.assistantMessage,
+                ]);
+                if (finalPayload.approval) {
+                    setPendingApprovals((prev) => [finalPayload.approval, ...prev]);
+                }
+            } else {
+                await loadChat(searchQuery);
             }
         } catch (err) {
             toast.error(err.message || "Failed to send message.");
             setMessages((prev) => prev.filter((m) => m._id !== optimisticId));
             setInput(text);
+            setAttachedFiles(currentAttachments);
         } finally {
             setSending(false);
+            setStreamText("");
+            setStreamStatus("");
         }
     };
 
@@ -145,9 +249,20 @@ export function BotChatPage() {
     return (
         <AppLayout
             title={bot ? `Chat with ${bot.name}` : "Chat"}
-            subtitle="Unified tool-calling, persistent memory, and human-approval runtime"
+            subtitle="Streaming responses, persistent history, file attachments, memory recall, and background task launch"
             actions={
                 <div className="flex items-center gap-2">
+                    <div className="relative hidden sm:block">
+                        <Search className="size-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder="Search history..."
+                            aria-label="Search conversation history"
+                            className="h-8 pl-8 pr-3 text-xs bg-zinc-900 border border-zinc-800 rounded-xl text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-600 w-44"
+                        />
+                    </div>
                     <Link to="/bots">
                         <Button variant="outline" size="sm">
                             <ArrowLeft className="size-3.5" />
@@ -164,7 +279,6 @@ export function BotChatPage() {
             }
         >
             <div className="mx-auto flex flex-col h-[calc(100vh-10rem)] overflow-hidden">
-                {/* Pending Approval Cards */}
                 {pendingApprovals.length > 0 && (
                     <div className="mb-3 space-y-2">
                         {pendingApprovals.map((app) => (
@@ -197,8 +311,12 @@ export function BotChatPage() {
                         <div className="h-full flex items-center justify-center">
                             <EmptyState
                                 icon={MessageSquare}
-                                title={`Start chatting with ${bot?.name || "your agent"}`}
-                                description="Messages persist across sessions, draw on long-term memory, and can escalate into background tasks."
+                                title={searchQuery ? "No matching messages" : `Start chatting with ${bot?.name || "your agent"}`}
+                                description={
+                                    searchQuery
+                                        ? `No messages matched "${searchQuery}".`
+                                        : "Messages persist across sessions, support file attachments, draw on long-term memory, and can launch background tasks."
+                                }
                             />
                         </div>
                     ) : (
@@ -228,6 +346,17 @@ export function BotChatPage() {
                                         <Markdown content={msg.content} />
                                     ) : (
                                         <div className="whitespace-pre-wrap leading-relaxed">{msg.content}</div>
+                                    )}
+
+                                    {msg.attachments?.length > 0 && (
+                                        <div className="mt-2 flex flex-wrap gap-1.5">
+                                            {msg.attachments.map((att, aIdx) => (
+                                                <span key={att.fileId || aIdx} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-zinc-950/70 border border-zinc-700 text-[11px] text-zinc-300">
+                                                    <Paperclip className="size-3" />
+                                                    {att.name}
+                                                </span>
+                                            ))}
+                                        </div>
                                     )}
 
                                     {msg.toolCalls?.length > 0 && (
@@ -267,17 +396,58 @@ export function BotChatPage() {
 
                     {sending && (
                         <div className="flex justify-start">
-                            <div className="bg-zinc-900 border border-zinc-800 rounded-2xl px-4 py-3 text-xs text-zinc-400 flex items-center gap-2">
-                                <Loader2 className="size-3.5 animate-spin" />
-                                <span>{bot?.name} is reasoning and checking tools...</span>
+                            <div className="max-w-[85%] bg-zinc-900 border border-zinc-800 rounded-2xl px-4 py-3 text-sm text-zinc-200 space-y-1.5">
+                                <div className="flex items-center gap-2 text-xs text-zinc-400">
+                                    <Loader2 className="size-3.5 animate-spin text-blue-400" />
+                                    <span>{streamStatus || `${bot?.name} is responding...`}</span>
+                                </div>
+                                {streamText && <Markdown content={streamText} />}
                             </div>
                         </div>
                     )}
                     <div ref={bottomRef} />
                 </div>
 
+                {/* Attached Files Preview Strip */}
+                {attachedFiles.length > 0 && (
+                    <div className="px-3 py-2 border-t border-zinc-800 bg-zinc-950/80 flex flex-wrap gap-2">
+                        {attachedFiles.map((f) => (
+                            <span key={f._id} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-800 text-zinc-200 text-xs">
+                                <Paperclip className="size-3 text-blue-400" />
+                                {f.originalName}
+                                <button
+                                    type="button"
+                                    onClick={() => setAttachedFiles((prev) => prev.filter((item) => item._id !== f._id))}
+                                    aria-label={`Remove attachment ${f.originalName}`}
+                                    className="text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                                >
+                                    <X className="size-3" />
+                                </button>
+                            </span>
+                        ))}
+                    </div>
+                )}
+
                 {/* Composer */}
                 <form onSubmit={handleSend} className="p-3 border-t border-zinc-800 bg-zinc-900/60 flex items-center gap-2">
+                    <input
+                        ref={fileInputRef}
+                        type="file"
+                        className="hidden"
+                        onChange={handleAttachUpload}
+                        aria-label="Attach file to message"
+                    />
+                    <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => fileInputRef.current?.click()}
+                        loading={uploadingAttachment}
+                        title="Attach file"
+                        aria-label="Attach file"
+                    >
+                        <Paperclip className="size-4" />
+                    </Button>
                     <input
                         type="text"
                         value={input}

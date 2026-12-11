@@ -20,10 +20,12 @@ const agentPayloadSchema = z.object({
         .object({
             provider: z.enum(["auto", "gemini", "groq", "openai", "anthropic"]).optional().default("auto"),
             model: z.string().max(100).optional().default("gemini-4-hydrogen"),
+            imageProvider: z.enum(["auto", "openai_images", "gemini_images", "stability"]).optional().default("auto"),
+            imageModel: z.string().max(100).optional().default("gpt-image-1"),
             maxSteps: z.number().int().min(1).max(20).optional().default(10),
         })
         .optional()
-        .default({ provider: "auto", model: "gemini-4-hydrogen", maxSteps: 10 }),
+        .default({ provider: "auto", model: "gemini-4-hydrogen", imageProvider: "auto", imageModel: "gpt-image-1", maxSteps: 10 }),
     enabledTools: z
         .object({
             webSearch: z.boolean().optional().default(true),
@@ -104,6 +106,24 @@ router.get("/:id", async (req, res, next) => {
         const agent = await repos.agents.findOne({ _id: req.params.id, userId: req.user.id, deletedAt: null });
         if (!agent) return res.status(404).json({ error: "Agent not found." });
         return res.json({ agent, bot: agent });
+    } catch (err) {
+        return next(err);
+    }
+});
+
+router.get("/:id/activity", async (req, res, next) => {
+    try {
+        const agent = await repos.agents.findOne({ _id: req.params.id, userId: req.user.id, deletedAt: null });
+        if (!agent) return res.status(404).json({ error: "Agent not found." });
+        const events = await repos.activityEvents.find(
+            { userId: req.user.id, agentId: agent._id },
+            { sort: { createdAt: -1 }, limit: 60 }
+        );
+        const tasks = await repos.tasks.find(
+            { userId: req.user.id, agentId: agent._id },
+            { sort: { createdAt: -1 }, limit: 25 }
+        );
+        return res.json({ agent, events, tasks });
     } catch (err) {
         return next(err);
     }

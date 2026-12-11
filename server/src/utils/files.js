@@ -11,6 +11,14 @@ const MIME_OVERRIDES = {
     log: "text/plain; charset=utf-8",
     csv: "text/csv; charset=utf-8",
     json: "application/json; charset=utf-8",
+    html: "text/html; charset=utf-8",
+    pdf: "application/pdf",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    webp: "image/webp",
+    gif: "image/gif",
 };
 
 export function getMimeType(filenameOrExt) {

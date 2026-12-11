@@ -108,4 +108,6 @@ export const repos = {
     activityEvents: createRepository("activityEvents"),
     notifications: createRepository("notifications"),
     generatedFiles: createRepository("generatedFiles"),
+    reports: createRepository("reports"),
+    modelProviders: createRepository("modelProviders"),
 };

@@ -9,16 +9,19 @@ export const TOOL_CATEGORY_FLAGS = {
     browser: "browserAutomation",
     http: "apiRequests",
     files: "reportGeneration",
+    images: "imageGeneration",
     memory: "memoryTools",
     integrations: "integrations",
 };
 
 export const DEFAULT_TOOL_POLICIES = {
     web_search: PERMISSION.ALLOW,
+    web_research: PERMISSION.ALLOW,
     browser_navigate: PERMISSION.ALLOW,
     http_get: PERMISSION.ALLOW,
     http_mutate: PERMISSION.APPROVAL_REQUIRED,
     generate_report: PERMISSION.ALLOW,
+    generate_image: PERMISSION.ALLOW,
     read_file: PERMISSION.ALLOW,
     delete_file: PERMISSION.APPROVAL_REQUIRED,
     memory_recall: PERMISSION.ALLOW,

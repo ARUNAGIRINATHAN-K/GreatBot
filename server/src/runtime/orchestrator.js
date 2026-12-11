@@ -12,14 +12,17 @@ import {
     releaseTaskLease,
     saveTaskCheckpoint,
 } from "./checkpointManager.js";
+import { executeMultiAgentParentTask } from "./coordinator.js";
 import { createNotification, recordActivity } from "../modules/activity/activityService.js";
 import {
     createOrDeduplicateMemory,
     extractAndStoreMemories,
     retrieveRelevantMemories,
 } from "../modules/memory/memoryService.js";
+import { readUserFileContent } from "../modules/files/fileService.js";
 import { emitToUser } from "../sockets/socketServer.js";
 import { sha256 } from "../utils/crypto.js";
+import { truncateText } from "../utils/files.js";
 
 const runningAbortControllers = new Map();
 
@@ -52,7 +55,7 @@ async function transitionTask(task, nextStatus, extraSet = {}) {
     return updated;
 }
 
-export async function executeTask(taskId) {
+async function executeSingleTask(taskId) {
     let task = await repos.tasks.findById(taskId);
     if (!task) return null;
 
@@ -79,7 +82,7 @@ export async function executeTask(taskId) {
 
     try {
         await acquireTaskLease(task._id);
-        task = await transitionTask(task, STATES.PLANNING, { startedAt: startedAtIso, error: "" });
+        task = await transitionTask(task, STATES.PLANNING, { startedAt: startedAtIso, progress: 10, error: "" });
         await appendTaskLog(task._id, task.userId, {
             type: "planning",
             message: `Agent "${agent.name}" retrieving memory context and creating execution plan...`,
@@ -88,8 +91,10 @@ export async function executeTask(taskId) {
         await recordActivity({
             userId: task.userId,
             agentId: agent._id,
+            parentTaskId: task.parentTaskId || null,
             taskId: task._id,
             eventType: "task.started",
+            status: "running",
             description: `Started task "${task.title}" with ${agent.name}`,
         });
 
@@ -108,13 +113,24 @@ export async function executeTask(taskId) {
 
         // Restore from checkpoint if resuming
         const cp = task.checkpoint || {};
+        const sharedSection = task.sharedContext
+            ? `\n\n--- Summarized Context From Completed Upstream Subtasks ---\n${task.sharedContext}`
+            : "";
         let messages = Array.isArray(cp.messages) && cp.messages.length > 0
             ? [...cp.messages]
-            : [{ role: "user", content: `Objective: ${task.objective}\n${task.description && task.description !== task.objective ? `\nDetails: ${task.description}` : ""}` }];
+            : [
+                  {
+                      role: "user",
+                      content: `Objective: ${task.objective}${
+                          task.description && task.description !== task.objective ? `\nDetails: ${task.description}` : ""
+                      }${sharedSection}`,
+                  },
+              ];
         let currentStep = Number(cp.currentStep || 0);
         const completedIdempotencyKeys = new Set(Array.isArray(cp.idempotencyKeys) ? cp.idempotencyKeys : []);
         const generatedFiles = Array.isArray(task.generatedFiles) ? [...task.generatedFiles] : [];
         const browserActivity = Array.isArray(task.browserActivity) ? [...task.browserActivity] : [];
+        const sourceReferences = Array.isArray(task.sourceReferences) ? [...task.sourceReferences] : [];
         const executionPlan = Array.isArray(task.executionPlan) && task.executionPlan.length > 0
             ? [...task.executionPlan]
             : [
@@ -123,9 +139,25 @@ export async function executeTask(taskId) {
                   { step: 3, title: "Synthesize final deliverable & persist memory", status: "pending" },
               ];
 
-        task = await transitionTask(task, STATES.RUNNING, { executionPlan, currentStep });
+        task = await transitionTask(task, STATES.RUNNING, { executionPlan, currentStep, progress: 25 });
 
         const maxSteps = Math.min(env.maxTaskSteps, agent.modelConfig?.maxSteps || 10);
+
+        const buildToolContext = () => ({
+            userId: task.userId,
+            agentId: agent._id,
+            agentName: agent.name,
+            taskId: task._id,
+            signal: controller.signal,
+            sourceReferences,
+            recordGeneratedFile: (f) => generatedFiles.push(f),
+            recordBrowserActivity: (a) => browserActivity.push(a),
+            recordSourceReference: (ref) => {
+                if (ref?.url && !sourceReferences.some((r) => r.url === ref.url)) {
+                    sourceReferences.push(ref);
+                }
+            },
+        });
 
         // If resuming from an approved tool call, execute that exact approved call first
         if (cp.approvedToolCall && cp.approvedToolCall.approvalId) {
@@ -144,17 +176,10 @@ export async function executeTask(taskId) {
                     const toolRes = await toolRegistry.executeTool({
                         name: tc.name,
                         args: tc.args,
-                        context: {
-                            userId: task.userId,
-                            agentId: agent._id,
-                            taskId: task._id,
-                            signal: controller.signal,
-                            recordGeneratedFile: (f) => generatedFiles.push(f),
-                            recordBrowserActivity: (a) => browserActivity.push(a),
-                        },
+                        context: buildToolContext(),
                     });
                     completedIdempotencyKeys.add(idempKey);
-                    await repos.taskSteps.updateOne(
+                    const stepDoc = await repos.taskSteps.updateOne(
                         { taskId: String(task._id), stepNumber: tc.stepNumber },
                         {
                             $set: {
@@ -170,6 +195,18 @@ export async function executeTask(taskId) {
                         type: "tool_result",
                         toolName: tc.name,
                         message: toolRes.summary || `Completed ${tc.name}`,
+                    });
+                    await recordActivity({
+                        userId: task.userId,
+                        agentId: agent._id,
+                        parentTaskId: task.parentTaskId || null,
+                        taskId: task._id,
+                        taskStepId: stepDoc?._id || null,
+                        eventType: "tool.executed",
+                        status: "completed",
+                        severity: "success",
+                        description: toolRes.summary || `Executed approved tool ${tc.name}`,
+                        metadata: { toolName: tc.name },
                     });
                 } catch (toolErr) {
                     await repos.taskSteps.updateOne(
@@ -194,14 +231,13 @@ export async function executeTask(taskId) {
             });
             await repos.tasks.updateOne(
                 { _id: task._id },
-                { $set: { pendingApprovalId: null, generatedFiles, browserActivity } }
+                { $set: { pendingApprovalId: null, generatedFiles, browserActivity, sourceReferences } }
             );
         }
 
         let finalMarkdown = "";
 
         while (currentStep < maxSteps) {
-            // Re-check persisted status for pause/cancel
             const latest = await repos.tasks.findById(task._id);
             if (!latest || latest.status === STATES.CANCELLED || controller.signal.aborted) {
                 const reason = controller.signal.reason === "task_timeout" ? "Task exceeded execution timeout." : "Task cancelled by user.";
@@ -229,6 +265,7 @@ export async function executeTask(taskId) {
             await heartbeatTaskLease(task._id);
 
             const completion = await generateCompletion({
+                userId: task.userId,
                 provider: agent.modelConfig?.provider || user.preferences?.defaultProvider || "auto",
                 model: agent.modelConfig?.model || user.preferences?.defaultModel,
                 systemInstruction,
@@ -254,7 +291,7 @@ export async function executeTask(taskId) {
                 const idempKey = sha256(`${task._id}:${currentStep}:${tc.name}:${JSON.stringify(tc.args || {})}`);
 
                 if (perm.decision === PERMISSION.DENY) {
-                    await repos.taskSteps.create({
+                    const stepDoc = await repos.taskSteps.create({
                         taskId: String(task._id),
                         userId: task.userId,
                         stepNumber: currentStep,
@@ -270,6 +307,17 @@ export async function executeTask(taskId) {
                         type: "tool_error",
                         toolName: tc.name,
                         message: `Blocked "${tc.name}": ${perm.reason}`,
+                    });
+                    await recordActivity({
+                        userId: task.userId,
+                        agentId: agent._id,
+                        parentTaskId: task.parentTaskId || null,
+                        taskId: task._id,
+                        taskStepId: stepDoc._id,
+                        eventType: "tool.denied",
+                        status: "warning",
+                        severity: "warning",
+                        description: `Denied tool "${tc.name}": ${perm.reason}`,
                     });
                     continue;
                 }
@@ -289,7 +337,7 @@ export async function executeTask(taskId) {
                         expiresAt,
                     });
 
-                    await repos.taskSteps.create({
+                    const stepDoc = await repos.taskSteps.create({
                         taskId: String(task._id),
                         userId: task.userId,
                         stepNumber: currentStep,
@@ -317,6 +365,7 @@ export async function executeTask(taskId) {
                         pendingApprovalId: approval._id,
                         generatedFiles,
                         browserActivity,
+                        sourceReferences,
                     });
 
                     await appendTaskLog(task._id, task.userId, {
@@ -331,8 +380,11 @@ export async function executeTask(taskId) {
                     await recordActivity({
                         userId: task.userId,
                         agentId: agent._id,
+                        parentTaskId: task.parentTaskId || null,
                         taskId: task._id,
+                        taskStepId: stepDoc._id,
                         eventType: "approval.requested",
+                        status: "pending",
                         severity: "warning",
                         description: `Approval required for "${tc.name}" in task "${task.title}"`,
                         metadata: { approvalId: approval._id, toolName: tc.name },
@@ -366,18 +418,11 @@ export async function executeTask(taskId) {
                     const toolRes = await toolRegistry.executeTool({
                         name: tc.name,
                         args: tc.args,
-                        context: {
-                            userId: task.userId,
-                            agentId: agent._id,
-                            taskId: task._id,
-                            signal: controller.signal,
-                            recordGeneratedFile: (f) => generatedFiles.push(f),
-                            recordBrowserActivity: (a) => browserActivity.push(a),
-                        },
+                        context: buildToolContext(),
                     });
 
                     completedIdempotencyKeys.add(idempKey);
-                    await repos.taskSteps.create({
+                    const stepDoc = await repos.taskSteps.create({
                         taskId: String(task._id),
                         userId: task.userId,
                         stepNumber: currentStep,
@@ -396,8 +441,20 @@ export async function executeTask(taskId) {
                         toolName: tc.name,
                         message: toolRes.summary || `Completed ${tc.name}`,
                     });
+                    await recordActivity({
+                        userId: task.userId,
+                        agentId: agent._id,
+                        parentTaskId: task.parentTaskId || null,
+                        taskId: task._id,
+                        taskStepId: stepDoc._id,
+                        eventType: "tool.executed",
+                        status: "completed",
+                        severity: "success",
+                        description: toolRes.summary || `Completed ${tc.name}`,
+                        metadata: { toolName: tc.name, durationMs: Date.now() - stepStart },
+                    });
                 } catch (toolErr) {
-                    await repos.taskSteps.create({
+                    const stepDoc = await repos.taskSteps.create({
                         taskId: String(task._id),
                         userId: task.userId,
                         stepNumber: currentStep,
@@ -415,8 +472,21 @@ export async function executeTask(taskId) {
                         toolName: tc.name,
                         message: `Tool "${tc.name}" error: ${toolErr.message}`,
                     });
+                    await recordActivity({
+                        userId: task.userId,
+                        agentId: agent._id,
+                        parentTaskId: task.parentTaskId || null,
+                        taskId: task._id,
+                        taskStepId: stepDoc._id,
+                        eventType: "tool.failed",
+                        status: "failed",
+                        severity: "error",
+                        description: `Tool "${tc.name}" failed: ${toolErr.message}`,
+                        metadata: { toolName: tc.name },
+                    });
                 }
 
+                const stepProgress = Math.min(90, Math.round(25 + (currentStep / Math.max(1, maxSteps)) * 65));
                 await saveTaskCheckpoint(task._id, {
                     currentStep,
                     messages,
@@ -424,7 +494,7 @@ export async function executeTask(taskId) {
                 });
                 await repos.tasks.updateOne(
                     { _id: task._id },
-                    { $set: { currentStep, generatedFiles, browserActivity } }
+                    { $set: { currentStep, progress: stepProgress, generatedFiles, browserActivity, sourceReferences } }
                 );
             }
         }
@@ -440,9 +510,11 @@ export async function executeTask(taskId) {
         task = await transitionTask(task, STATES.COMPLETED, {
             executionPlan: completedPlan,
             currentStep,
+            progress: 100,
             finalResult: finalMarkdown,
             generatedFiles,
             browserActivity,
+            sourceReferences,
             pendingApprovalId: null,
             completedAt,
             durationMs,
@@ -456,14 +528,16 @@ export async function executeTask(taskId) {
         await recordActivity({
             userId: task.userId,
             agentId: agent._id,
+            parentTaskId: task.parentTaskId || null,
             taskId: task._id,
             eventType: "task.completed",
+            status: "completed",
             severity: "success",
             description: `Completed task "${task.title}"`,
-            metadata: { durationMs, filesGenerated: generatedFiles.length },
+            metadata: { durationMs, filesGenerated: generatedFiles.length, sourcesFound: sourceReferences.length },
         });
 
-        if (user.preferences?.notifyOnCompletion !== false) {
+        if (!task.parentTaskId && user.preferences?.notifyOnCompletion !== false) {
             await createNotification({
                 userId: task.userId,
                 title: `Task Completed: ${task.title}`,
@@ -474,7 +548,6 @@ export async function executeTask(taskId) {
             });
         }
 
-        // Persist episodic summary + extract durable user memories
         if (agent.memoryConfig?.enabled !== false && agent.memoryConfig?.autoExtract !== false) {
             await createOrDeduplicateMemory({
                 userId: task.userId,
@@ -524,12 +597,14 @@ export async function executeTask(taskId) {
             await recordActivity({
                 userId: task.userId,
                 agentId: agent._id,
+                parentTaskId: task.parentTaskId || null,
                 taskId: task._id,
                 eventType: "task.failed",
+                status: "failed",
                 severity: "error",
                 description: `Task "${task.title}" failed: ${err.message}`,
             });
-            if (user.preferences?.notifyOnFailure !== false) {
+            if (!task.parentTaskId && user.preferences?.notifyOnFailure !== false) {
                 await createNotification({
                     userId: task.userId,
                     title: `Task Failed: ${task.title}`,
@@ -549,13 +624,48 @@ export async function executeTask(taskId) {
     }
 }
 
-export async function executeChatTurn({ user, agent, conversation, userText }) {
+export async function executeTask(taskId) {
+    const task = await repos.tasks.findById(taskId);
+    if (!task) return null;
+    if (task.orchestrationMode === "multi_agent") {
+        return executeMultiAgentParentTask(taskId, executeSingleTask);
+    }
+    return executeSingleTask(taskId);
+}
+
+export async function executeChatTurn({
+    user,
+    agent,
+    conversation,
+    userText,
+    attachmentIds = [],
+    onEvent = null,
+}) {
+    const attachments = [];
+    const attachmentContextParts = [];
+    for (const fileId of (attachmentIds || []).slice(0, 5)) {
+        const found = await readUserFileContent(user._id, fileId).catch(() => null);
+        if (found) {
+            attachments.push({
+                fileId: String(found.record._id),
+                name: found.record.originalName,
+                format: found.record.format,
+                size: found.record.size,
+                downloadUrl: `/api/v1/files/${found.record._id}/download`,
+            });
+            attachmentContextParts.push(
+                `[Attached File: ${found.record.originalName}]\n${truncateText(found.content, 2000)}`
+            );
+        }
+    }
+
     const userMsg = await repos.messages.create({
         conversationId: String(conversation._id),
         userId: String(user._id),
         agentId: String(agent._id),
         role: "user",
         content: userText,
+        attachments,
     });
 
     const history = await repos.messages.find(
@@ -576,19 +686,27 @@ export async function executeChatTurn({ user, agent, conversation, userText }) {
     const modelDeclarations = toolRegistry.toModelDeclarations(availableTools);
     const systemInstruction = buildAgentSystemPrompt({ agent, memories, mode: "chat" });
 
-    const modelMessages = history.map((m) => ({
-        role: m.role === "assistant" ? "assistant" : "user",
-        content: m.content,
-    }));
+    const modelMessages = history.map((m, idx) => {
+        const isCurrentUser = idx === history.length - 1 && m.role === "user" && attachmentContextParts.length > 0;
+        return {
+            role: m.role === "assistant" ? "assistant" : "user",
+            content: isCurrentUser
+                ? `${m.content}\n\n${attachmentContextParts.join("\n\n")}`
+                : m.content,
+        };
+    });
 
     const toolCallLog = [];
     const generatedFiles = [];
+    const sourceReferences = [];
     let tokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
     let finalText = "";
     let pendingApproval = null;
 
     for (let step = 0; step < 5; step++) {
+        onEvent?.("status", { step: step + 1, message: "Thinking..." });
         const res = await generateCompletion({
+            userId: user._id,
             provider: agent.modelConfig?.provider || user.preferences?.defaultProvider || "auto",
             model: agent.modelConfig?.model || user.preferences?.defaultModel,
             systemInstruction,
@@ -602,6 +720,19 @@ export async function executeChatTurn({ user, agent, conversation, userText }) {
 
         if (!res.toolCalls || res.toolCalls.length === 0) {
             finalText = res.text || "";
+            if (onEvent && finalText) {
+                // Stream response in smooth chunks for real-time UX
+                const words = finalText.split(/(\s+)/);
+                let chunk = "";
+                for (const w of words) {
+                    chunk += w;
+                    if (chunk.length >= 24) {
+                        onEvent("chunk", { delta: chunk });
+                        chunk = "";
+                    }
+                }
+                if (chunk) onEvent("chunk", { delta: chunk });
+            }
             break;
         }
 
@@ -614,11 +745,11 @@ export async function executeChatTurn({ user, agent, conversation, userText }) {
             if (perm.decision === PERMISSION.DENY) {
                 toolCallLog.push({ toolName: tc.name, summary: `Denied: ${perm.reason}` });
                 modelMessages.push({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: `Denied: ${perm.reason}` });
+                onEvent?.("tool", { toolName: tc.name, status: "denied", summary: perm.reason });
                 continue;
             }
 
             if (perm.decision === PERMISSION.APPROVAL_REQUIRED) {
-                // Spawn a background task paused in waiting_approval so user can approve from chat or tasks
                 const bgTask = await repos.tasks.create({
                     userId: String(user._id),
                     agentId: String(agent._id),
@@ -679,9 +810,11 @@ export async function executeChatTurn({ user, agent, conversation, userText }) {
 
                 toolCallLog.push({ toolName: tc.name, summary: `Awaiting approval (ID: ${approval._id})` });
                 finalText = `I have prepared **${tc.name}** and queued it for your approval before executing any external changes. Review and approve or reject it below.`;
+                onEvent?.("chunk", { delta: finalText });
                 break;
             }
 
+            onEvent?.("tool", { toolName: tc.name, status: "running", summary: `Running ${tc.name}...` });
             try {
                 const toolRes = await toolRegistry.executeTool({
                     name: tc.name,
@@ -689,15 +822,24 @@ export async function executeChatTurn({ user, agent, conversation, userText }) {
                     context: {
                         userId: String(user._id),
                         agentId: String(agent._id),
+                        agentName: agent.name,
                         conversationId: String(conversation._id),
+                        sourceReferences,
                         recordGeneratedFile: (f) => generatedFiles.push(f),
+                        recordSourceReference: (ref) => {
+                            if (ref?.url && !sourceReferences.some((r) => r.url === ref.url)) {
+                                sourceReferences.push(ref);
+                            }
+                        },
                     },
                 });
                 toolCallLog.push({ toolName: tc.name, summary: toolRes.summary });
                 modelMessages.push({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: toolRes.output });
+                onEvent?.("tool", { toolName: tc.name, status: "completed", summary: toolRes.summary });
             } catch (toolErr) {
                 toolCallLog.push({ toolName: tc.name, summary: `Error: ${toolErr.message}` });
                 modelMessages.push({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: `Error: ${toolErr.message}` });
+                onEvent?.("tool", { toolName: tc.name, status: "failed", summary: toolErr.message });
             }
         }
 
@@ -737,8 +879,9 @@ export async function executeChatTurn({ user, agent, conversation, userText }) {
         userId: user._id,
         agentId: agent._id,
         eventType: "conversation.message",
+        status: "completed",
         description: `Conversation turn completed with ${agent.name}`,
-        metadata: { conversationId: conversation._id, toolsUsed: toolCallLog.length },
+        metadata: { conversationId: conversation._id, toolsUsed: toolCallLog.length, attachments: attachments.length },
     });
 
     return {

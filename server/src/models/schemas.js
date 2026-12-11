@@ -28,6 +28,8 @@ const userSchema = new Schema(
         preferences: {
             defaultProvider: { type: String, default: "auto" },
             defaultModel: { type: String, default: "gemini-4-hydrogen" },
+            defaultImageProvider: { type: String, default: "auto" },
+            defaultImageModel: { type: String, default: "gpt-image-1" },
             timezone: { type: String, default: "UTC" },
             autoExtractMemory: { type: Boolean, default: true },
             minMemoryImportance: { type: Number, default: 0.4, min: 0, max: 1 },
@@ -55,6 +57,8 @@ const agentSchema = new Schema(
         modelConfig: {
             provider: { type: String, default: "auto" },
             model: { type: String, default: "gemini-4-hydrogen" },
+            imageProvider: { type: String, default: "auto" },
+            imageModel: { type: String, default: "gpt-image-1" },
             maxSteps: { type: Number, default: 10, min: 1, max: 20 },
         },
         enabledTools: {
@@ -98,9 +102,11 @@ const messageSchema = new Schema(
         agentId: { type: String, required: true },
         role: { type: String, enum: ["user", "assistant", "system", "tool"], required: true },
         content: { type: String, default: "" },
+        attachments: { type: [Schema.Types.Mixed], default: [] },
         toolCalls: { type: [Schema.Types.Mixed], default: [] },
         toolResults: { type: [Schema.Types.Mixed], default: [] },
         generatedFiles: { type: [Schema.Types.Mixed], default: [] },
+        createdTaskId: { type: String, default: null },
         approvalId: { type: String, default: null },
         memoryRefs: { type: [String], default: [] },
         tokenUsage: {
@@ -117,9 +123,15 @@ const taskSchema = new Schema(
     {
         userId: { type: String, required: true, index: true },
         agentId: { type: String, required: true, index: true },
+        parentTaskId: { type: String, default: null, index: true },
+        dependsOn: { type: [String], default: [] },
+        subtaskIds: { type: [String], default: [] },
+        orchestrationMode: { type: String, enum: ["single", "multi_agent"], default: "single" },
+        delegationDepth: { type: Number, default: 0 },
+        progress: { type: Number, default: 0, min: 0, max: 100 },
         conversationId: { type: String, default: null },
         scheduleId: { type: String, default: null },
-        triggerSource: { type: String, enum: ["manual", "chat", "schedule", "webhook", "followup"], default: "manual" },
+        triggerSource: { type: String, enum: ["manual", "chat", "schedule", "webhook", "followup", "coordinator"], default: "manual" },
         title: { type: String, required: true, maxlength: 200 },
         objective: { type: String, required: true, maxlength: 4000 },
         description: { type: String, default: "", maxlength: 4000 },
@@ -130,11 +142,14 @@ const taskSchema = new Schema(
         retryCount: { type: Number, default: 0 },
         maxRetries: { type: Number, default: 2 },
         checkpoint: { type: Schema.Types.Mixed, default: null },
+        sharedContext: { type: String, default: "" },
         finalResult: { type: String, default: "" },
         error: { type: String, default: "" },
         executionLogs: { type: [Schema.Types.Mixed], default: [] },
         browserActivity: { type: [Schema.Types.Mixed], default: [] },
+        sourceReferences: { type: [Schema.Types.Mixed], default: [] },
         generatedFiles: { type: [Schema.Types.Mixed], default: [] },
+        reassignmentHistory: { type: [Schema.Types.Mixed], default: [] },
         pendingApprovalId: { type: String, default: null },
         leaseOwner: { type: String, default: null },
         leaseExpiresAt: { type: Date, default: null },
@@ -146,6 +161,7 @@ const taskSchema = new Schema(
     { timestamps: true }
 );
 taskSchema.index({ userId: 1, status: 1, createdAt: -1 });
+taskSchema.index({ userId: 1, parentTaskId: 1, createdAt: 1 });
 taskSchema.index({ status: 1, leaseExpiresAt: 1 });
 
 const taskStepSchema = new Schema(
@@ -250,9 +266,12 @@ approvalSchema.index({ userId: 1, status: 1, createdAt: -1 });
 const activityEventSchema = new Schema(
     {
         userId: { type: String, required: true, index: true },
-        agentId: { type: String, default: null },
-        taskId: { type: String, default: null },
+        agentId: { type: String, default: null, index: true },
+        parentTaskId: { type: String, default: null, index: true },
+        taskId: { type: String, default: null, index: true },
+        taskStepId: { type: String, default: null },
         eventType: { type: String, required: true, index: true },
+        status: { type: String, enum: ["pending", "running", "completed", "failed", "warning", "info"], default: "info", index: true },
         severity: { type: String, enum: ["info", "success", "warning", "error"], default: "info" },
         description: { type: String, required: true },
         metadata: { type: Schema.Types.Mixed, default: {} },
@@ -282,15 +301,67 @@ const generatedFileSchema = new Schema(
         taskId: { type: String, default: null, index: true },
         agentId: { type: String, default: null },
         conversationId: { type: String, default: null },
+        reportId: { type: String, default: null },
         originalName: { type: String, required: true },
         storageRelPath: { type: String, required: true },
         format: { type: String, required: true, lowercase: true },
         mimeType: { type: String, required: true },
         size: { type: Number, default: 0 },
+        category: { type: String, enum: ["upload", "report", "image", "document", "other"], default: "document", index: true },
+        folder: { type: String, default: "general", maxlength: 80 },
+        tags: { type: [String], default: [] },
+        sourceType: { type: String, enum: ["generated", "uploaded", "image_generation", "report_export"], default: "generated" },
+        provider: { type: String, default: "" },
+        model: { type: String, default: "" },
+        prompt: { type: String, default: "" },
     },
     { timestamps: true }
 );
 generatedFileSchema.index({ userId: 1, format: 1, createdAt: -1 });
+generatedFileSchema.index({ userId: 1, category: 1, createdAt: -1 });
+
+const reportSchema = new Schema(
+    {
+        userId: { type: String, required: true, index: true },
+        agentId: { type: String, default: null, index: true },
+        taskId: { type: String, default: null, index: true },
+        fileId: { type: String, default: null },
+        title: { type: String, required: true, trim: true, maxlength: 200 },
+        format: { type: String, enum: ["md", "pdf", "docx", "csv", "json", "html"], required: true, default: "md" },
+        folder: { type: String, default: "research", maxlength: 80 },
+        tags: { type: [String], default: [] },
+        executiveSummary: { type: String, default: "", maxlength: 10000 },
+        sections: { type: [Schema.Types.Mixed], default: [] },
+        tables: { type: [Schema.Types.Mixed], default: [] },
+        findings: { type: [String], default: [] },
+        references: { type: [Schema.Types.Mixed], default: [] },
+        conclusions: { type: String, default: "", maxlength: 10000 },
+        markdownPreview: { type: String, default: "" },
+        generationMetadata: { type: Schema.Types.Mixed, default: {} },
+    },
+    { timestamps: true }
+);
+reportSchema.index({ userId: 1, createdAt: -1 });
+reportSchema.index({ userId: 1, format: 1 });
+
+const modelProviderSchema = new Schema(
+    {
+        userId: { type: String, required: true, index: true },
+        providerId: { type: String, required: true, index: true },
+        modelId: { type: String, required: true },
+        modality: { type: String, enum: ["text", "image", "embedding"], required: true, default: "text" },
+        requestCount: { type: Number, default: 0 },
+        errorCount: { type: Number, default: 0 },
+        inputTokens: { type: Number, default: 0 },
+        outputTokens: { type: Number, default: 0 },
+        totalTokens: { type: Number, default: 0 },
+        imagesGenerated: { type: Number, default: 0 },
+        lastUsedAt: { type: Date, default: null },
+        lastError: { type: String, default: "" },
+    },
+    { timestamps: true }
+);
+modelProviderSchema.index({ userId: 1, providerId: 1, modelId: 1 }, { unique: true });
 
 export const MongooseModels = {
     users: mongoose.models.User || mongoose.model("User", userSchema),
@@ -306,4 +377,6 @@ export const MongooseModels = {
     activityEvents: mongoose.models.ActivityEvent || mongoose.model("ActivityEvent", activityEventSchema),
     notifications: mongoose.models.Notification || mongoose.model("Notification", notificationSchema),
     generatedFiles: mongoose.models.GeneratedFile || mongoose.model("GeneratedFile", generatedFileSchema),
+    reports: mongoose.models.Report || mongoose.model("Report", reportSchema),
+    modelProviders: mongoose.models.ModelProvider || mongoose.model("ModelProvider", modelProviderSchema),
 };

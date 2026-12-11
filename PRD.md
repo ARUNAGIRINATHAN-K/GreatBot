@@ -132,40 +132,44 @@ Conventional chat interfaces are ephemeral and synchronous: when the user closes
 
 Preserve the existing GreatBot zinc-950/zinc-900 dark theme, `Plus Jakarta Sans` + `Inter` typography, `AppLayout` + `Sidebar` + `Header` shell, and all 9 character avatars.
 
-- **Existing Pages (Upgraded to Live Backend):**
+- **Existing & Upgraded Pages:**
   - `/login` — Real sign-in & registration with validation and error feedback.
   - `/` (`DashboardPage`) — Live stats, Quick Task runner, Pending Approvals widget, Recent Tasks, Active Agents, Scheduled Jobs preview, Recent Notifications.
-  - `/bots` (`BotsPage`) — Live agent grid with create, edit, pause/activate toggle, detail modal, delete.
-  - `/bots/new` & `/bots/:id/edit` (`BotWizardPage`) — 2-step wizard with templates, avatar selector, model selector, tool toggles, and per-tool permission policy (`ALLOW` / `APPROVAL_REQUIRED` / `DENY`).
-  - `/bots/:botId/chat` (`BotChatPage`) — Persistent multi-turn chat, live tool execution indicators, inline approval actions, "Run as Background Task" escalation, generated file downloads.
-  - `/tasks` (`TasksPage`) — Live status filters (`all`, `running`, `waiting_approval`, `completed`, `failed`, `paused`), create modal, pause/resume/cancel/retry/delete actions, Socket.IO live updates.
-  - `/tasks/:id` (`TaskDetailPage`) — Live execution banner, inline approval card when `waiting_approval`, pause/resume/cancel/retry controls, execution plan, step-by-step results, markdown output, downloadable generated files, execution timeline.
-  - `/files` (`FilesPage`) — Real format filtering, authenticated file download, preview/delete.
-- **New Workspace Pages:**
+  - `/bots` (`BotsPage`) — Live multi-agent directory with create, edit, pause/activate toggle, capability badges (including Image Gen), quick link to per-agent activity, detail modal, delete.
+  - `/bots/new` & `/bots/:id/edit` (`BotWizardPage`) — 2-step wizard with templates, avatar selector, text & image model selector, tool toggles, and per-tool permission policy (`ALLOW` / `APPROVAL_REQUIRED` / `DENY`).
+  - `/bots/:botId/chat` (`BotChatPage`) — Persistent multi-turn chat with SSE streaming responses, conversation history search, inline file attachments, live tool execution indicators, inline approval actions, "Run as Background Task" escalation, generated file downloads.
+  - `/tasks` (`TasksPage`) — Live status filters, Single vs Multi-Agent Objective creator with subtask & dependency builder, progress bars, pause/resume/cancel/retry/delete actions, Socket.IO live updates.
+  - `/tasks/:id` (`TaskDetailPage`) — Live execution banner, progress bar, Coordinated Subtasks panel, Verified Source References panel, Reassign Agent modal, inline approval card, execution plan, step-by-step results, markdown output, downloadable generated files, execution timeline.
+  - `/files` (`FilesPage`) — Real file upload (server-validated), dedicated Generate Image modal, category & format filters, search, inline Preview modal (images, markdown, text, CSV, JSON), rename/organize, authenticated download, delete.
+- **Workspace Pages:**
+  - `/reports` (`ResearchReportsPage`) — Structured report generator supporting Markdown, PDF, DOCX, HTML, CSV, and JSON; format/folder filters, search, inline preview, rename/organize, download, and delete.
+  - `/models` (`ModelsProvidersPage`) — Separate Text and Image provider/model capability registry, server-side environment status badges (no client API key inputs), default routing preferences, and usage metrics.
   - `/memory` (`MemoryPage`) — Search, category filters, create/edit/delete memories, source & importance badges.
   - `/schedules` (`SchedulesPage`) — Create one-time/recurring schedules, timezone picker, enable/disable toggle, Run Now trigger, next-run & last-run tracking.
   - `/integrations` (`IntegrationsPage`) — Gmail, Google Calendar, Google Drive, GitHub, and Generic HTTP API cards with real configuration status, scopes, health checks, connect/disconnect controls.
-  - `/activity` (`ActivityPage`) — Live real-time event feed filterable by event type and agent.
+  - `/activity` (`ActivityPage`) — Live real-time execution log feed filterable by Agent, Task, Event Type, Status, and Date Range.
   - `/notifications` (`NotificationsPage`) — Unread badge in sidebar, notification inbox, mark read / mark all read, direct links to tasks/approvals.
   - `/settings` (`SettingsPage`) — Profile details, default AI provider/model preference, memory extraction rules, default tool permission policies, notification preferences, active session security.
 
 ---
 
-## 7. Data Architecture (13 Collections)
+## 7. Data Architecture (15 Collections)
 
-1. `users` — unique `email`, `passwordHash`, `preferences`, `status`.
+1. `users` — unique `email`, `passwordHash`, `preferences` (including text & image model defaults), `status`.
 2. `agents` — indexed `(userId, createdAt)`, `(userId, status)`.
 3. `conversations` — indexed `(userId, agentId, updatedAt)`.
-4. `messages` — indexed `(conversationId, createdAt)`, `(userId, createdAt)`.
-5. `tasks` — indexed `(userId, status, createdAt)`, `(status, leaseExpiresAt)`.
+4. `messages` — indexed `(conversationId, createdAt)`, `(userId, createdAt)`, with `attachments` and `createdTaskId`.
+5. `tasks` — indexed `(userId, status, createdAt)`, `(parentTaskId, createdAt)`, `(status, leaseExpiresAt)`, with `orchestrationMode`, `dependsOn`, `subtaskIds`, `progress`, `sharedContext`, `sourceReferences`, `reassignmentHistory`.
 6. `tasksteps` — indexed `(taskId, stepNumber)` unique.
 7. `memories` — indexed `(userId, category, updatedAt)`, `(userId, agentId)`.
 8. `scheduledjobs` — indexed `(enabled, nextRunAt)`, `(userId, createdAt)`.
 9. `integrations` — unique `(userId, provider)`.
 10. `approvals` — indexed `(userId, status, createdAt)`, `(taskId, status)`.
-11. `activityevents` — indexed `(userId, createdAt)`, `(taskId, createdAt)`.
+11. `activityevents` — indexed `(userId, createdAt)`, `(taskId, createdAt)`, `(agentId, createdAt)`, with `parentTaskId`, `taskStepId`, `status`.
 12. `notifications` — indexed `(userId, read, createdAt)`.
-13. `generatedfiles` — indexed `(userId, format, createdAt)`, `(taskId)`.
+13. `generatedfiles` — indexed `(userId, format, createdAt)`, `(userId, category, createdAt)`, `(taskId)`, with `reportId`, `folder`, `tags`, `provider`, `model`, `prompt`.
+14. `reports` — indexed `(userId, format, createdAt)`, `(userId, folder, createdAt)`, storing structured report sections, tables, findings, references, and linked `fileId`.
+15. `modelproviders` — indexed `(userId, provider, model)` tracking per-user text and image model usage statistics without storing secrets.
 
 ---
 
@@ -174,40 +178,38 @@ Preserve the existing GreatBot zinc-950/zinc-900 dark theme, `Plus Jakarta Sans`
 All routes mounted under `/api/v1` (plus `/health` and `/ready` at root):
 - `/api/v1/auth` — `POST /register`, `POST /login`, `POST /refresh`, `POST /logout`, `GET /me`
 - `/api/v1/users` — `GET /profile`, `PATCH /profile`, `PATCH /preferences`, `POST /change-password`
-- `/api/v1/agents` — `GET /`, `POST /`, `GET /:id`, `PATCH /:id`, `DELETE /:id`, `POST /:id/toggle`
-- `/api/v1/conversations` — `GET /`, `POST /`, `GET /:id`, `DELETE /:id`, `POST /:id/messages`, `DELETE /:id/messages`
-- `/api/v1/tasks` — `GET /`, `POST /`, `GET /:id`, `POST /:id/cancel`, `POST /:id/pause`, `POST /:id/resume`, `POST /:id/retry`, `DELETE /:id`
+- `/api/v1/agents` — `GET /`, `POST /`, `GET /:id`, `PATCH /:id`, `DELETE /:id`, `POST /:id/toggle`, `GET /:id/activity`
+- `/api/v1/conversations` — `GET /`, `GET /agent/:agentId`, `POST /agent/:agentId/messages`, `POST /agent/:agentId/messages/stream`, `POST /agent/:agentId/escalate-task`, `DELETE /agent/:agentId/messages`
+- `/api/v1/tasks` — `GET /`, `POST /`, `GET /:id`, `POST /:id/subtasks`, `PATCH /:id/reassign`, `POST /:id/cancel`, `POST /:id/pause`, `POST /:id/resume`, `POST /:id/retry`, `DELETE /:id`
+- `/api/v1/reports` — `GET /`, `POST /`, `GET /:id`, `PATCH /:id`, `DELETE /:id`
+- `/api/v1/files` — `GET /`, `POST /upload`, `POST /generate-image`, `GET /:id/preview`, `PATCH /:id`, `GET /:id/download`, `DELETE /:id`
+- `/api/v1/models` — `GET /`, `PATCH /defaults`
 - `/api/v1/memories` — `GET /`, `POST /`, `GET /search`, `PATCH /:id`, `DELETE /:id`
 - `/api/v1/schedules` — `GET /`, `POST /`, `PATCH /:id`, `POST /:id/toggle`, `POST /:id/run-now`, `DELETE /:id`
 - `/api/v1/integrations` — `GET /`, `POST /:provider/connect`, `GET /:provider/callback`, `POST /:provider/test`, `DELETE /:provider`
 - `/api/v1/approvals` — `GET /`, `POST /:id/approve`, `POST /:id/reject`
-- `/api/v1/activity` — `GET /`
+- `/api/v1/activity` — `GET /` (filterable by `agentId`, `taskId`, `eventType`, `status`, `severity`, `from`, `to`)
 - `/api/v1/notifications` — `GET /`, `PATCH /:id/read`, `POST /read-all`
-- `/api/v1/files` — `GET /`, `GET /:id/download`, `DELETE /:id`
 - `/api/v1/dashboard` — `GET /`
 - `/api/v1/webhooks/:agentId` — `POST /` (HMAC-SHA256 verified event trigger)
 
 Real-time Socket.IO events (authenticated per-user rooms `user:<userId>`):
-`task:updated`, `task:step`, `approval:created`, `approval:resolved`, `notification:created`, `activity:created`, `chat:chunk`, `schedule:triggered`.
+`task:updated`, `task:step`, `approval:created`, `approval:resolved`, `notification:created`, `activity:created`, `report:created`, `file:created`, `schedule:triggered`.
 
 ---
 
 ## 9. Roadmap & Acceptance Criteria
 
-### MVP (Implemented in This Delivery)
-- Full-stack Express + Socket.IO + Mongoose/Persistent Store + BullMQ/Durable Worker backend.
-- Complete auth, tenant isolation, SSRF protection, AES-256-GCM encryption, rate limiting.
-- Multi-provider AI router (`@google/genai`, Groq, OpenAI, Anthropic), 11-state runtime, checkpoint recovery, tool registry, approval workflows.
+### Official GreatBot MVP (Implemented in This Delivery)
+- Full-stack Express + Socket.IO + Mongoose/Persistent Store + BullMQ/Durable Worker backend with separate `worker.js` entrypoint.
+- Complete auth, tenant isolation across all 15 collections, SSRF protection, magic-byte file upload validation, HTML report sanitization, AES-256-GCM integration encryption, rate limiting.
+- Multi-provider text router (`@google/genai`, Groq, OpenAI, Anthropic) strictly separated from dedicated image generation adapters (`openai_images`, `gemini_images`, `stability`), with centralized capability registry and usage tracking.
+- Shared autonomous runtime with 11-state machine, multi-agent DAG coordinator (bounded concurrency, cycle prevention, scoped context handoff, task reassignment), checkpoint recovery, multi-provider web search/research tools, approval workflows, and 6-format structured report generation (`md`, `pdf`, `docx`, `html`, `csv`, `json`).
 - Persistent 4-tier memory system, recurring/one-time scheduler, webhook receiver, integration framework.
-- All 14 frontend pages connected to live APIs + real-time Socket.IO updates.
-- Automated unit, integration, and security tests + Docker Compose deployment stack + documentation.
-
-### Post-MVP / Future Enhancements
-- Distributed multi-region BullMQ worker autoscaling with MongoDB Atlas Vector Search (`$vectorSearch` native index).
-- Full Playwright browser automation farm in isolated sandbox containers for authenticated third-party web flows.
-- Live external push channels (Slack, Email SMTP digest, Web Push API).
+- All 16 frontend workspace views connected to live APIs + real-time Socket.IO updates.
+- Automated unit, integration, and MVP acceptance test suites + Docker Compose & Vercel multi-service deployment configuration.
 
 ### Acceptance Criteria
 1. All `DUMMY_*` frontend data removed; every UI action hits live `/api/v1/*` endpoints.
-2. Users can register, log in, create an agent, chat persistently, launch background tasks, pause/resume/cancel/retry tasks, approve/reject gated actions, manage memories, create recurring schedules, inspect integrations, and receive live notifications.
-3. Automated backend, runtime, and security test suites pass, frontend production build succeeds, and live browser E2E verification succeeds with zero console errors.
+2. Users can register, log in, manage multiple agents, stream persistent per-agent chats with search and attachments, launch single and multi-agent coordinated objectives with dependencies and reassignment, generate 6-format downloadable reports, upload validated files, generate images via dedicated image adapters, filter live execution logs, manage memories/schedules/integrations/approvals, and configure text/image model routing defaults.
+3. Automated backend, runtime, security, and MVP acceptance test suites pass, frontend production build succeeds, and live browser verification succeeds with zero console errors.

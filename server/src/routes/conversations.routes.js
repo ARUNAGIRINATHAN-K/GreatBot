@@ -12,11 +12,13 @@ router.use(requireAuth);
 
 const sendMessageSchema = z.object({
     content: z.string().trim().min(1, "Message cannot be empty").max(8000),
+    attachmentIds: z.array(z.string()).max(5).optional().default([]),
 });
 
 const createTaskFromChatSchema = z.object({
     objective: z.string().trim().min(2).max(4000),
     title: z.string().trim().max(200).optional(),
+    orchestrationMode: z.enum(["single", "multi_agent"]).optional().default("single"),
 });
 
 async function getOrCreateConversation(userId, agentId) {
@@ -36,11 +38,30 @@ async function getOrCreateConversation(userId, agentId) {
 
 router.get("/", async (req, res, next) => {
     try {
+        const q = String(req.query.q || "").trim().toLowerCase();
         const conversations = await repos.conversations.find(
             { userId: req.user.id },
             { sort: { updatedAt: -1 }, limit: 50 }
         );
-        return res.json({ conversations });
+
+        if (!q) {
+            return res.json({ conversations, matches: [] });
+        }
+
+        const allMessages = await repos.messages.find(
+            { userId: req.user.id },
+            { sort: { createdAt: -1 }, limit: 300 }
+        );
+        const matchingMessages = allMessages
+            .filter((m) => String(m.content || "").toLowerCase().includes(q))
+            .slice(0, 40);
+        const matchedConvIds = new Set(matchingMessages.map((m) => String(m.conversationId)));
+
+        const filteredConversations = conversations.filter(
+            (c) => String(c.title || "").toLowerCase().includes(q) || matchedConvIds.has(String(c._id))
+        );
+
+        return res.json({ conversations: filteredConversations, matches: matchingMessages });
     } catch (err) {
         return next(err);
     }
@@ -52,10 +73,15 @@ router.get("/agent/:agentId", async (req, res, next) => {
         if (!agent) return res.status(404).json({ error: "Agent not found." });
 
         const conversation = await getOrCreateConversation(req.user.id, agent._id);
-        const messages = await repos.messages.find(
+        let messages = await repos.messages.find(
             { conversationId: conversation._id, userId: req.user.id },
-            { sort: { createdAt: 1 }, limit: 100 }
+            { sort: { createdAt: 1 }, limit: 150 }
         );
+
+        if (req.query.q) {
+            const q = String(req.query.q).trim().toLowerCase();
+            messages = messages.filter((m) => String(m.content || "").toLowerCase().includes(q));
+        }
 
         const pendingApprovals = await repos.approvals.find(
             { userId: req.user.id, agentId: agent._id, status: "pending" },
@@ -82,6 +108,7 @@ router.post("/agent/:agentId/messages", validateBody(sendMessageSchema), async (
             agent,
             conversation,
             userText: req.validatedBody.content,
+            attachmentIds: req.validatedBody.attachmentIds,
         });
 
         return res.status(201).json({
@@ -90,6 +117,44 @@ router.post("/agent/:agentId/messages", validateBody(sendMessageSchema), async (
         });
     } catch (err) {
         return next(err);
+    }
+});
+
+router.post("/agent/:agentId/messages/stream", validateBody(sendMessageSchema), async (req, res) => {
+    try {
+        const agent = await repos.agents.findOne({ _id: req.params.agentId, userId: req.user.id, deletedAt: null });
+        if (!agent) return res.status(404).json({ error: "Agent not found." });
+        if (agent.status === "paused") {
+            return res.status(400).json({ error: "This agent is currently paused. Resume it to continue chatting." });
+        }
+
+        res.setHeader("Content-Type", "text/event-stream");
+        res.setHeader("Cache-Control", "no-cache, no-transform");
+        res.setHeader("Connection", "keep-alive");
+        res.flushHeaders?.();
+
+        const sendEvent = (event, data) => {
+            res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        };
+
+        const conversation = await getOrCreateConversation(req.user.id, agent._id);
+        const result = await executeChatTurn({
+            user: req.userRecord,
+            agent,
+            conversation,
+            userText: req.validatedBody.content,
+            attachmentIds: req.validatedBody.attachmentIds,
+            onEvent: sendEvent,
+        });
+
+        sendEvent("done", { conversationId: conversation._id, ...result });
+        return res.end();
+    } catch (err) {
+        if (!res.headersSent) {
+            return res.status(500).json({ error: err.message || "Streaming error." });
+        }
+        res.write(`event: error\ndata: ${JSON.stringify({ error: err.message || "Streaming error." })}\n\n`);
+        return res.end();
     }
 });
 
@@ -106,6 +171,7 @@ router.post("/agent/:agentId/escalate-task", validateBody(createTaskFromChatSche
             userId: req.user.id,
             agentId: agent._id,
             conversationId: conversation._id,
+            orchestrationMode: req.validatedBody.orchestrationMode || "single",
             triggerSource: "chat",
             title,
             objective,
