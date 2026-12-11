@@ -92,7 +92,7 @@ All secrets stay strictly server-side (zero API key inputs exist in the client U
 | `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` | *(dev fallback)* | Signing secrets for short-lived in-memory JWTs (`15m`) and HttpOnly refresh cookies (`7d`) |
 | `ENCRYPTION_KEY` / `WEBHOOK_SECRET` | *(dev fallback)* | AES-256-GCM key for stored integration credentials; HMAC-SHA256 secret for inbound webhooks |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | `gemini-4-hydrogen` | Google Gemini text/tool-calling key and model (`GEMINI_EMBEDDING_MODEL=gemini-embedding-2`) |
-| `GROQ_API_KEY` / `GROQ_MODEL` | `llama-3.3-70b-versatile` | Groq inference provider credentials and default model |
+| `GROQ_API_KEY` / `GROQ_MODEL` | `openai/gpt-oss-20b` | Groq inference provider credentials and default model |
 | `OPENAI_API_KEY` / `OPENAI_MODEL` | `gpt-4o-mini` | OpenAI text provider (also enables `OPENAI_IMAGE_MODEL=gpt-image-1`) |
 | `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` | `claude-3-5-sonnet-latest` | Anthropic Claude text/tool-calling credentials and model |
 | `STABILITY_API_KEY` / `STABILITY_IMAGE_MODEL` | `stable-image-core` | Stability AI dedicated image generation adapter (`GEMINI_IMAGE_MODEL=gemini-3.1-flash-lite-image`) |

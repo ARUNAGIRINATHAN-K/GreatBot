@@ -48,7 +48,7 @@ export const env = {
     geminiModel: (process.env.GEMINI_MODEL || "gemini-4-hydrogen").trim(),
     geminiEmbeddingModel: (process.env.GEMINI_EMBEDDING_MODEL || "gemini-embedding-2").trim(),
     groqApiKey: (process.env.GROQ_API_KEY || "").trim(),
-    groqModel: (process.env.GROQ_MODEL || "llama-3.3-70b-versatile").trim(),
+    groqModel: (process.env.GROQ_MODEL || "openai/gpt-oss-20b").trim(),
     openaiApiKey: (process.env.OPENAI_API_KEY || "").trim(),
     openaiModel: (process.env.OPENAI_MODEL || "gpt-4o-mini").trim(),
     anthropicApiKey: (process.env.ANTHROPIC_API_KEY || "").trim(),
