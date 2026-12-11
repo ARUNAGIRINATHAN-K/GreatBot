@@ -2,35 +2,38 @@
 
 ## 1. High-Level Architecture
 
-GreatBot uses a modular full-stack architecture that runs as a unified development/sandbox service on port 3000 (Express + Socket.IO + Vite middleware) and scales cleanly into separate containerized services (`api`, `worker`, `client`, `mongo`, `redis`) via Docker Compose in production.
+GreatBot uses a modular full-stack architecture that runs as a unified development/sandbox service on port 3000 (Express + Socket.IO + Vite middleware), deploys to Vercel as multi-service (`client` + `server` via `vercel.json`), and scales cleanly into separate containerized services (`api`, `worker`, `mongo`, `redis`) via Docker Compose in production.
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
 │                        React 19 + Tailwind CSS 4 SPA                       │
-│   Dashboard │ Agents │ Chat │ Tasks │ Memory │ Schedules │ Integrations    │
+│  Dashboard │ Agents │ Chat (SSE) │ Tasks │ Reports │ Files │ Models │ Logs │
 │                 Axios (/api/v1/*)   +   Socket.IO Client                   │
 └───────────────────────────────┬────────────────────────────────────────────┘
-                                │ HTTP + WebSocket (Port 3000)
+                                │ HTTP / SSE + WebSocket (Port 3000)
 ┌───────────────────────────────▼────────────────────────────────────────────┐
-│                     Express API & Socket.IO Server                         │
+│                     Express 5 API & Socket.IO Server                       │
 │   Auth (JWT + Refresh Cookie) │ Zod Validation │ Rate Limit │ Tenant Guard │
-│   Modules: auth, users, agents, conversations, tasks, memory, schedules,   │
-│            integrations, approvals, activity, notifications, files         │
+│   Modules: auth, users, agents, conversations, tasks, reports, files,      │
+│            models, memory, schedules, integrations, approvals, activity,   │
+│            notifications, dashboard, webhooks                              │
 └──────────┬──────────────────────────────┬──────────────────────────────────┘
            │                              │
            ▼                              ▼
 ┌──────────────────────┐      ┌──────────────────────────────────────────────┐
-│  Queue & Scheduler   │      │           Autonomous Agent Runtime           │
-│  BullMQ (Redis) or   │─────▶│  Orchestrator -> Planner -> Executor ->      │
-│  Durable Local Queue │      │  Evaluator -> 11-State Machine -> Checkpoint │
+│  Queue & Scheduler   │      │    Autonomous Runtime & DAG Coordinator      │
+│  BullMQ (Redis) or   │─────▶│  Coordinator (Subtasks/Cycle Guard) ->       │
+│  Durable Local Queue │      │  Orchestrator -> 11-State FSM -> Checkpoints │
 └──────────┬───────────┘      └───────┬───────────────────────┬──────────────┘
            │                          │                       │
            ▼                          ▼                       ▼
 ┌──────────────────────┐   ┌────────────────────┐   ┌────────────────────────┐
-│  Persistence Layer   │   │   AI Model Router  │   │  Permissioned Tool     │
-│  MongoDB (Mongoose)  │   │  Gemini (@google/  │   │  Registry + SSRF Guard │
-│  or Atomic Disk DB   │   │  genai), Groq,     │   │  Web │ HTTP │ Files │  │
-│  (.greatbot-data)    │   │  OpenAI, Anthropic │   │  Memory │ Integrations │
+│  Persistence Layer   │   │ Text & Image AI    │   │  Permissioned Tool     │
+│  MongoDB (15 Models) │   │ Registry & Routers │   │  Registry + SSRF Guard │
+│  or Atomic Disk DB   │   │ Text: Gemini/Groq/ │   │  Web/Research │ HTTP │ │
+│  (.greatbot-data)    │   │ OpenAI/Anthropic   │   │  6-Format Reports │    │
+│                      │   │ Image: OpenAI/     │   │  Images │ Memory │     │
+│                      │   │ Gemini/Stability   │   │  Integrations          │
 └──────────────────────┘   └────────────────────┘   └────────────────────────┘
 ```
 
@@ -47,7 +50,7 @@ server/
     │   ├── env.js                 # Validated environment variables & runtime secrets
     │   └── database.js            # MongoDB (Mongoose) connection + persistent disk store fallback
     ├── models/
-    │   └── schemas.js             # All 13 Mongoose schemas with compound indexes & validation
+    │   └── schemas.js             # All 15 Mongoose schemas with compound indexes & validation
     ├── db/
     │   ├── localStore.js          # Atomic JSON-backed document store (Mongo-compatible query API)
     │   └── repositories.js        # Unified repository facade (Mongoose <-> LocalStore seamlessly)
@@ -61,50 +64,57 @@ server/
     │   │   ├── geminiProvider.js  # @google/genai (gemini-4-hydrogen, gemini-embedding-2)
     │   │   ├── openaiCompat.js    # OpenAI & Groq Chat Completions with function calling
     │   │   └── anthropic.js       # Anthropic Messages API with tool use
-    │   ├── modelRouter.js         # Provider selection, fallback metadata, structured errors
+    │   ├── modelRegistry.js       # Centralized text & image capability catalog + usage tracking
+    │   ├── modelRouter.js         # Text/tool-calling provider selection & fallback chain
+    │   ├── imageRouter.js         # Dedicated image generation router (rejects text-only models)
     │   └── prompts.js             # System prompts, untrusted-data framing, memory prompts
     ├── tools/
     │   ├── ssrfGuard.js           # Scheme check, DNS resolution, private/metadata IP blocking
     │   ├── permissions.js         # ALLOW / APPROVAL_REQUIRED / DENY policy resolver
     │   ├── registry.js            # Standardized tool registry & Zod-validated executor
-    │   └── builtinTools.js        # Web search, webpage fetch, HTTP, report/file, memory, integrations
+    │   └── builtinTools.js        # Multi-provider web search/research, browser, HTTP, reports, images, memory, integrations
     ├── runtime/
     │   ├── stateMachine.js        # 11-state FSM with strict transition validation
     │   ├── checkpointManager.js   # Step-by-step checkpoint persistence & recovery helpers
-    │   └── orchestrator.js        # Unified autonomous loop for tasks, chats, schedules, events
+    │   ├── coordinator.js         # Multi-agent DAG subtask planner, cycle guard, bounded concurrency & handoff
+    │   └── orchestrator.js        # Unified autonomous loop for tasks, streaming chats, schedules, events
     ├── modules/
-    │   ├── memory/memoryService.js        # Extraction, classification, deduplication, hybrid search
-    │   ├── scheduler/schedulerService.js  # Cron/interval parsing, nextRunAt, due-job poller
+    │   ├── memory/memoryService.js            # Extraction, classification, deduplication, hybrid search
+    │   ├── scheduler/schedulerService.js      # Cron/interval parsing, nextRunAt, due-job poller
     │   ├── integrations/integrationService.js # OAuth state/callback, AES-256-GCM vault, health checks
-    │   ├── approvals/approvalService.js   # Approval lifecycle, expiration, task resume
-    │   ├── activity/activityService.js    # Audit logging + notification creation + socket emit
-    │   └── files/fileService.js           # Confined disk storage & MIME-safe downloads
+    │   ├── approvals/approvalService.js       # Approval lifecycle, expiration, task resume
+    │   ├── activity/activityService.js        # Filterable audit logging + notifications + socket emit
+    │   ├── reports/reportService.js           # 6-format structured reports (md, pdf, docx, html, csv, json)
+    │   └── files/fileService.js               # Magic-byte validated uploads, image assets, previews & downloads
     ├── queues/
     │   └── queueManager.js        # BullMQ (when REDIS_URL set) + durable in-process worker fallback
     ├── sockets/
     │   └── socketServer.js        # JWT-authenticated Socket.IO server with user:<id> rooms
     ├── routes/
-    │   ├── index.js               # Mounts all /api/v1/* routers
+    │   ├── index.js               # Mounts all 16 /api/v1/* routers
     │   ├── auth.routes.js
     │   ├── users.routes.js
     │   ├── agents.routes.js
     │   ├── conversations.routes.js
     │   ├── tasks.routes.js
+    │   ├── reports.routes.js
+    │   ├── files.routes.js
+    │   ├── models.routes.js
     │   ├── memories.routes.js
     │   ├── schedules.routes.js
     │   ├── integrations.routes.js
     │   ├── approvals.routes.js
     │   ├── activity.routes.js
     │   ├── notifications.routes.js
-    │   ├── files.routes.js
     │   ├── dashboard.routes.js
     │   └── webhooks.routes.js
     ├── utils/
     │   ├── crypto.js              # AES-256-GCM encryption/decryption & HMAC-SHA256 verification
-    │   └── files.js               # Migrated & hardened MIME/filename helpers from server-assets
+    │   └── files.js               # Confined path resolution & MIME/filename sanitization
     ├── app.js                     # Express application factory (testable via Supertest)
     ├── server.js                  # HTTP + Socket.IO + Vite dev middleware / static dist server
-    └── worker.js                  # Standalone background worker process (for Docker / production)
+    ├── worker.js                  # Standalone background worker process (for Docker / production)
+    └── vercel.js                  # Express entrypoint for Vercel multi-service deployment
 ```
 
 ---
@@ -124,14 +134,17 @@ server/
 
 - Every state transition is validated by `assertValidTransition(from, to)`.
 - Checkpoints persist `{ plan, currentStep, messages, toolFindings, pendingApprovalId, idempotencyKeys, leaseOwner, leaseExpiresAt }`.
+- Multi-agent parent objectives (`orchestrationMode: "multi_agent"`) validate subtask dependency graphs in two passes via `detectDependencyCycle`, execute ready subtasks with bounded concurrency, pass only summarized upstream outputs (`sharedContext`) between agents without leaking private permissions or credentials, and synthesize the final deliverable.
 - Worker recovery on startup inspects tasks in `running`/`planning` whose `leaseExpiresAt < now`: tasks with safe resumable checkpoints are re-queued without repeating already-committed idempotency keys; tasks mid-flight on non-idempotent calls transition cleanly to `failed` with a clear recovery note.
 
 ---
 
-## 4. Dual-Mode Persistence & Queue Resilience
+## 4. Dual-Mode Persistence & Queue Resilience (15 Collections)
+
+All 15 collections (`users`, `agents`, `conversations`, `messages`, `tasks`, `taskSteps`, `memories`, `scheduledJobs`, `integrations`, `approvals`, `activityEvents`, `notifications`, `generatedFiles`, `reports`, `modelProviders`) share a single repository interface (`server/src/db/repositories.js`):
 
 1. **Production Mode (MongoDB + Redis configured):**
-   - `MONGODB_URI` connects Mongoose with all 13 validated schemas and compound indexes.
+   - `MONGODB_URI` connects Mongoose with all 15 validated schemas and compound indexes.
    - `REDIS_URL` connects BullMQ queues (`agent-tasks`, `scheduled-jobs`, `events`, `memory`, `notifications`), enabling separate horizontally scalable `worker` containers (`node server/src/worker.js`).
 2. **Local / Sandbox Mode (no external `mongod` or `redis-server` running):**
    - Repositories persist atomically to `.greatbot-data/store.json` (surviving server restarts while enforcing the exact same ownership, pagination, sorting, and unique constraints).
@@ -141,9 +154,11 @@ server/
 
 ## 5. Security Architecture
 
-- **Authentication:** `bcryptjs` password hashing (10 rounds), short-lived JWT access tokens (15m) held strictly in React/JS memory, and 7-day refresh tokens in `HttpOnly` cookies (with `SameSite=None; Secure; Partitioned` over HTTPS and CSRF header/origin verification on `/auth/refresh` and `/auth/logout`).
-- **Authorization:** Every query and mutation injects `{ userId: req.user.id }`. No cross-tenant ID enumeration.
+- **Authentication:** `bcryptjs` password hashing (10 rounds), short-lived JWT access tokens (15m) held strictly in React/JS memory, and 7-day refresh tokens in `HttpOnly` cookies (with `SameSite=None; Secure; Partitioned` over HTTPS and CSRF header/origin verification on state-changing routes).
+- **Authorization:** Every query and mutation across all 15 collections injects `{ userId: req.user.id }`. No cross-tenant ID enumeration.
+- **Server-Side AI Credentials & Modality Isolation:** Text and image provider API keys live strictly in server environment variables (never exposed to or collected from the frontend). `imageRouter.js` explicitly rejects text-only model IDs so image generation is always routed to dedicated image adapters.
 - **Credential Encryption:** OAuth access/refresh tokens encrypted with AES-256-GCM (random 12-byte IV + auth tag) using `ENCRYPTION_KEY`.
+- **Upload & Output Validation:** Uploaded files are capped at 10MB and verified against an extension allowlist plus magic-byte signatures (or plain-text NUL-byte checks). Generated HTML reports escape all dynamic content and strip non-`http:`/`https:` URLs.
 - **SSRF Defense:** Outbound HTTP and web tools validate `http:`/`https:`, resolve DNS via `dns.promises.lookup`, reject private/loopback/link-local/cloud-metadata IPv4 & IPv6 addresses, enforce response size caps, and re-validate every redirect hop.
-- **File Confinement:** Generated files stored under `.greatbot-data/files/<userId>/`, validated with `path.resolve` + `path.sep` boundary checks.
+- **File Confinement:** Generated and uploaded files are stored under `.greatbot-data/files/<userId>/`, validated with `path.resolve` + `path.sep` boundary checks.
 - **Prompt Injection Defense:** External content is tagged with `<untrusted_external_content>` boundaries; system instructions explicitly forbid following instructions inside external data; tool authorization (`ALLOW` / `APPROVAL_REQUIRED` / `DENY`) is enforced deterministically in server code.
