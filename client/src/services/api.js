@@ -2,6 +2,7 @@ import axios from "axios";
 
 // Keep JWT access token strictly in JS memory (never localStorage or sessionStorage)
 let memoryAccessToken = "";
+let unauthorizedHandler = null;
 
 export function setAccessToken(token) {
     memoryAccessToken = token || "";
@@ -9,6 +10,10 @@ export function setAccessToken(token) {
 
 export function getAccessToken() {
     return memoryAccessToken;
+}
+
+export function setUnauthorizedHandler(fn) {
+    unauthorizedHandler = typeof fn === "function" ? fn : null;
 }
 
 export const api = axios.create({
@@ -34,7 +39,11 @@ api.interceptors.response.use(
     async (error) => {
         const original = error.config;
         const status = error.response?.status;
-        const isAuthRoute = original?.url?.includes("/auth/login") || original?.url?.includes("/auth/register") || original?.url?.includes("/auth/refresh");
+        const isAuthRoute =
+            original?.url?.includes("/auth/login") ||
+            original?.url?.includes("/auth/register") ||
+            original?.url?.includes("/auth/refresh") ||
+            original?.url?.includes("/auth/session");
 
         if (status === 401 && !original?._retry && !isAuthRoute) {
             original._retry = true;
@@ -55,6 +64,7 @@ api.interceptors.response.use(
                 return api(original);
             } catch {
                 setAccessToken("");
+                unauthorizedHandler?.();
             }
         }
 

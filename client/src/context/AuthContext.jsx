@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useCallback } from "react";
-import { api, setAccessToken } from "../services/api.js";
+import { api, setAccessToken, setUnauthorizedHandler } from "../services/api.js";
 
 const AuthContext = createContext(null);
 
@@ -9,9 +9,14 @@ export function AuthProvider({ children }) {
 
     const bootstrapSession = useCallback(async () => {
         try {
-            const { data } = await api.post("/auth/refresh");
-            setAccessToken(data.accessToken);
-            setUser(data.user);
+            const { data } = await api.post("/auth/session");
+            if (data?.authenticated && data?.accessToken && data?.user) {
+                setAccessToken(data.accessToken);
+                setUser(data.user);
+            } else {
+                setAccessToken("");
+                setUser(null);
+            }
         } catch {
             setAccessToken("");
             setUser(null);
@@ -21,7 +26,12 @@ export function AuthProvider({ children }) {
     }, []);
 
     useEffect(() => {
+        setUnauthorizedHandler(() => {
+            setAccessToken("");
+            setUser(null);
+        });
         bootstrapSession();
+        return () => setUnauthorizedHandler(null);
     }, [bootstrapSession]);
 
     const login = useCallback(async (email, password) => {

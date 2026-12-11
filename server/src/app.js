@@ -6,6 +6,7 @@ import { env } from "./config/env.js";
 import { getDatabaseMode } from "./config/database.js";
 import { getQueueMode } from "./queues/queueManager.js";
 import { getProviderCatalog } from "./ai/modelRouter.js";
+import { getSocketServer } from "./sockets/socketServer.js";
 import { blockNoSqlInjection } from "./middleware/validate.js";
 import { apiRateLimiter } from "./middleware/rateLimit.js";
 import { errorHandler } from "./middleware/errorHandler.js";
@@ -68,6 +69,9 @@ export function createApp() {
             status: "ready",
             database: getDatabaseMode(),
             queue: getQueueMode(),
+            realtime: getSocketServer() ? "socketio" : "polling",
+            serverless: env.isVercel,
+            persistentAuthSecrets: Boolean(process.env.JWT_ACCESS_SECRET && process.env.JWT_REFRESH_SECRET),
             aiProvidersConfigured: providers.filter((p) => p.configured).map((p) => p.id),
             timestamp: new Date().toISOString(),
         });
