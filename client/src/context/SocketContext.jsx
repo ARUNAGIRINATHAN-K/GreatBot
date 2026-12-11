@@ -64,53 +64,89 @@ export function SocketProvider({ children }) {
             return;
         }
 
+        let cancelled = false;
+        let pollTimer = null;
+
         refreshCounters();
 
         const token = getAccessToken();
         if (!token) return;
 
-        const socketUrl = import.meta.env.VITE_SOCKET_URL || undefined;
-        const socket = io(socketUrl, {
-            path: "/socket.io",
-            auth: { token },
-            reconnection: true,
-            reconnectionAttempts: 3,
-            reconnectionDelay: 2000,
-        });
-        socketRef.current = socket;
+        async function connectRealtime() {
+            const explicitSocketUrl = import.meta.env.VITE_SOCKET_URL || "";
+            let shouldUseSocketIo = Boolean(explicitSocketUrl);
 
-        socket.on("connect", () => setConnected(true));
-        socket.on("disconnect", () => setConnected(false));
-        socket.on("connect_error", () => setConnected(false));
-
-        const events = [
-            "task:updated",
-            "task:step",
-            "approval:created",
-            "approval:resolved",
-            "notification:created",
-            "activity:created",
-            "schedule:triggered",
-        ];
-
-        for (const ev of events) {
-            socket.on(ev, (payload) => {
-                dispatchLocal(ev, payload);
-                if (ev === "notification:created") {
-                    setUnreadNotifications((c) => c + 1);
-                    if (payload?.title) {
-                        toast(payload.title, { icon: payload.category === "approval" ? "⚠️" : "🔔" });
+            if (!shouldUseSocketIo) {
+                try {
+                    const res = await fetch("/api/ready", { credentials: "same-origin" });
+                    if (res.ok) {
+                        const readyData = await res.json();
+                        shouldUseSocketIo = readyData?.realtime === "socketio";
                     }
-                } else if (ev === "approval:created") {
-                    setPendingApprovalsCount((c) => c + 1);
-                } else if (ev === "approval:resolved") {
-                    setPendingApprovalsCount((c) => Math.max(0, c - 1));
+                } catch {
+                    shouldUseSocketIo = false;
                 }
+            }
+
+            if (cancelled) return;
+
+            if (!shouldUseSocketIo) {
+                // Serverless mode (e.g. Vercel): skip /socket.io polling and refresh counters periodically
+                setConnected(false);
+                pollTimer = setInterval(() => {
+                    refreshCounters();
+                }, 30_000);
+                return;
+            }
+
+            const socket = io(explicitSocketUrl || undefined, {
+                path: "/socket.io",
+                auth: { token },
+                reconnection: true,
+                reconnectionAttempts: 3,
+                reconnectionDelay: 2000,
             });
+            socketRef.current = socket;
+
+            socket.on("connect", () => setConnected(true));
+            socket.on("disconnect", () => setConnected(false));
+            socket.on("connect_error", () => setConnected(false));
+
+            const events = [
+                "task:updated",
+                "task:step",
+                "approval:created",
+                "approval:resolved",
+                "notification:created",
+                "activity:created",
+                "report:created",
+                "file:created",
+                "schedule:triggered",
+            ];
+
+            for (const ev of events) {
+                socket.on(ev, (payload) => {
+                    dispatchLocal(ev, payload);
+                    if (ev === "notification:created") {
+                        setUnreadNotifications((c) => c + 1);
+                        if (payload?.title) {
+                            toast(payload.title, { icon: payload.category === "approval" ? "⚠️" : "🔔" });
+                        }
+                    } else if (ev === "approval:created") {
+                        setPendingApprovalsCount((c) => c + 1);
+                    } else if (ev === "approval:resolved") {
+                        setPendingApprovalsCount((c) => Math.max(0, c - 1));
+                    }
+                });
+            }
         }
 
+        connectRealtime();
+
         return () => {
-            socket.disconnect();
+            cancelled = true;
+            if (pollTimer) clearInterval(pollTimer);
+            socketRef.current?.disconnect();
             socketRef.current = null;
             setConnected(false);
         };

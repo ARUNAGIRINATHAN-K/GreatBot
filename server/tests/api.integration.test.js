@@ -74,9 +74,19 @@ test("Auth lifecycle, CSRF protection, NoSQL guard, and strict cross-tenant isol
     const cookiesA = regA.headers["set-cookie"];
     assert.ok(Array.isArray(cookiesA) && cookiesA.some((c) => c.includes("greatbot_refresh=")));
 
+    // Silent session bootstrap returns 200 authenticated:false before login (no noisy 401)
+    const unauthSession = await request(app).post("/api/v1/auth/session").set(CSRF);
+    assert.equal(unauthSession.status, 200);
+    assert.equal(unauthSession.body.authenticated, false);
+
     // Refresh requires CSRF header
     const refreshNoCsrf = await request(app).post("/api/v1/auth/refresh").set("Cookie", cookiesA);
     assert.equal(refreshNoCsrf.status, 403);
+
+    const authSession = await request(app).post("/api/v1/auth/session").set(CSRF).set("Cookie", cookiesA);
+    assert.equal(authSession.status, 200);
+    assert.equal(authSession.body.authenticated, true);
+    assert.ok(authSession.body.accessToken);
 
     const refreshOk = await request(app).post("/api/v1/auth/refresh").set(CSRF).set("Cookie", cookiesA);
     assert.equal(refreshOk.status, 200);

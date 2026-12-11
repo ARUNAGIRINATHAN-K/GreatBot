@@ -1,6 +1,8 @@
 import express from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
+import { env } from "../config/env.js";
+import { getDatabaseMode } from "../config/database.js";
 import { repos } from "../db/repositories.js";
 import {
     clearRefreshCookie,
@@ -88,7 +90,11 @@ router.post("/login", authRateLimiter, validateBody(loginSchema), async (req, re
         const { email, password } = req.validatedBody;
         const user = await repos.users.findOne({ email: email.toLowerCase() });
         if (!user || !user.passwordHash) {
-            return res.status(401).json({ error: "Invalid email or password." });
+            const msg =
+                env.isVercel && getDatabaseMode() !== "mongodb"
+                    ? "Invalid email or password. (Server is missing MONGODB_URI, so accounts are not persisted across serverless instances.)"
+                    : "Invalid email or password.";
+            return res.status(401).json({ error: msg });
         }
         if (user.status === "suspended") {
             return res.status(403).json({ error: "Account is suspended." });
@@ -120,6 +126,29 @@ router.post("/login", authRateLimiter, validateBody(loginSchema), async (req, re
         });
     } catch (err) {
         return next(err);
+    }
+});
+
+router.post("/session", authRateLimiter, verifyCsrfHeader, async (req, res) => {
+    try {
+        const token = getRefreshCookie(req);
+        if (!token) {
+            return res.json({ authenticated: false, accessToken: null, user: null });
+        }
+        const payload = verifyRefreshToken(token);
+        const user = await repos.users.findById(payload.sub);
+        if (!user || user.status === "suspended" || (user.authMeta?.tokenVersion || 0) !== (payload.tv || 0)) {
+            clearRefreshCookie(req, res);
+            return res.json({ authenticated: false, accessToken: null, user: null });
+        }
+
+        const accessToken = signAccessToken(user);
+        const nextRefresh = signRefreshToken(user);
+        setRefreshCookie(req, res, nextRefresh);
+        return res.json({ authenticated: true, accessToken, user: sanitizeUser(user) });
+    } catch {
+        clearRefreshCookie(req, res);
+        return res.json({ authenticated: false, accessToken: null, user: null });
     }
 });
 
