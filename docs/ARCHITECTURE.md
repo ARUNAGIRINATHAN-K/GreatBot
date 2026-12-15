@@ -23,7 +23,7 @@ GreatBot uses a modular full-stack architecture that runs as a unified developme
 ┌──────────────────────┐      ┌──────────────────────────────────────────────┐
 │  Queue & Scheduler   │      │    Autonomous Runtime & DAG Coordinator      │
 │  BullMQ (Redis) or   │─────▶│  Coordinator (Subtasks/Cycle Guard) ->       │
-│  Durable Local Queue │      │  Orchestrator -> 11-State FSM -> Checkpoints │
+│  Durable Local Queue │      │  Orchestrator -> 12-State FSM -> Checkpoints │
 └──────────┬───────────┘      └───────┬───────────────────────┬──────────────┘
            │                          │                       │
            ▼                          ▼                       ▼
@@ -69,12 +69,13 @@ server/
     │   ├── imageRouter.js         # Dedicated image generation router (rejects text-only models)
     │   └── prompts.js             # System prompts, untrusted-data framing, memory prompts
     ├── tools/
+    │   ├── search/                # Modular search providers (Tavily, Brave, Exa, Serper, SearXNG, DDG) + retry/fallback
     │   ├── ssrfGuard.js           # Scheme check, DNS resolution, private/metadata IP blocking
     │   ├── permissions.js         # ALLOW / APPROVAL_REQUIRED / DENY policy resolver
     │   ├── registry.js            # Standardized tool registry & Zod-validated executor
     │   └── builtinTools.js        # Multi-provider web search/research, browser, HTTP, reports, images, memory, integrations
     ├── runtime/
-    │   ├── stateMachine.js        # 11-state FSM with strict transition validation
+    │   ├── stateMachine.js        # 12-state FSM (including blocked) with strict transition validation
     │   ├── checkpointManager.js   # Step-by-step checkpoint persistence & recovery helpers
     │   ├── coordinator.js         # Multi-agent DAG subtask planner, cycle guard, bounded concurrency & handoff
     │   └── orchestrator.js        # Unified autonomous loop for tasks, streaming chats, schedules, events
@@ -154,11 +155,11 @@ All 15 collections (`users`, `agents`, `conversations`, `messages`, `tasks`, `ta
 
 ## 5. Security Architecture
 
-- **Authentication:** `bcryptjs` password hashing (10 rounds), short-lived JWT access tokens (15m) held strictly in React/JS memory, and 7-day refresh tokens in `HttpOnly` cookies (with `SameSite=None; Secure; Partitioned` over HTTPS and CSRF header/origin verification on state-changing routes).
-- **Authorization:** Every query and mutation across all 15 collections injects `{ userId: req.user.id }`. No cross-tenant ID enumeration.
-- **Server-Side AI Credentials & Modality Isolation:** Text and image provider API keys live strictly in server environment variables (never exposed to or collected from the frontend). `imageRouter.js` explicitly rejects text-only model IDs so image generation is always routed to dedicated image adapters.
+- **Authentication:** `bcryptjs` password hashing (10 rounds), short-lived JWT access tokens (15m) held strictly in React/JS memory, and 7-day refresh tokens in `HttpOnly` cookies (revoked via `tokenVersion` on logout and password change, with CSRF header/origin checks and strict CORS/Socket.IO allowlisting).
+- **Authorization:** Every query and mutation across all 15 collections injects `{ userId: req.user.id }` and verifies ownership of linked `agentId`/`taskId` references. No cross-tenant ID enumeration.
+- **Server-Side AI Credentials & Modality Isolation:** Text, image, and web-search provider API keys live strictly in server environment variables (never exposed to or collected from the frontend). `imageRouter.js` explicitly rejects text-only model IDs so image generation is always routed to dedicated image adapters.
 - **Credential Encryption:** OAuth access/refresh tokens encrypted with AES-256-GCM (random 12-byte IV + auth tag) using `ENCRYPTION_KEY`.
-- **Upload & Output Validation:** Uploaded files are capped at 10MB and verified against an extension allowlist plus magic-byte signatures (or plain-text NUL-byte checks). Generated HTML reports escape all dynamic content and strip non-`http:`/`https:` URLs.
+- **Upload & Output Validation:** Uploaded files are capped at 10MB and verified against an extension allowlist plus magic-byte signatures (or plain-text NUL-byte checks). Generated HTML reports escape all dynamic content and strip non-`http:`/`https:` URLs; Markdown links validate safe protocols.
 - **SSRF Defense:** Outbound HTTP and web tools validate `http:`/`https:`, resolve DNS via `dns.promises.lookup`, reject private/loopback/link-local/cloud-metadata IPv4 & IPv6 addresses, enforce response size caps, and re-validate every redirect hop.
 - **File Confinement:** Generated and uploaded files are stored under `.greatbot-data/files/<userId>/`, validated with `path.resolve` + `path.sep` boundary checks.
 - **Prompt Injection Defense:** External content is tagged with `<untrusted_external_content>` boundaries; system instructions explicitly forbid following instructions inside external data; tool authorization (`ALLOW` / `APPROVAL_REQUIRED` / `DENY`) is enforced deterministically in server code.

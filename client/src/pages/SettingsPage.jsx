@@ -7,14 +7,16 @@ import { Button } from "../components/ui/Button.jsx";
 import { Input, Select } from "../components/ui/Input.jsx";
 import { LoadingState } from "../components/ui/LoadingState.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
-import { api } from "../services/api.js";
+import { api, setAccessToken } from "../services/api.js";
 
 const POLICY_LABELS = {
     web_search: "Web Search",
+    web_research: "Multi-Source Web Research",
     browser_navigate: "Browser Navigate",
     http_get: "HTTP GET",
-    http_mutate: "HTTP Mutate (POST/PUT/DELETE)",
+    http_mutate: "HTTP Mutate (POST/PUT/PATCH)",
     generate_report: "Generate Report File",
+    generate_image: "Generate AI Image",
     read_file: "Read Workspace File",
     delete_file: "Delete Workspace File",
     memory_recall: "Memory Recall",
@@ -121,10 +123,13 @@ export function SettingsPage() {
         }
         setSavingPw(true);
         try {
-            await api.post("/users/change-password", {
+            const { data } = await api.post("/users/change-password", {
                 currentPassword: pwForm.currentPassword,
                 newPassword: pwForm.newPassword,
             });
+            if (data?.accessToken) {
+                setAccessToken(data.accessToken);
+            }
             toast.success("Password updated");
             setPwForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
         } catch (err) {

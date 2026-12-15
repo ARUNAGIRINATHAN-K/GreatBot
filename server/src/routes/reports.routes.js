@@ -113,12 +113,23 @@ router.get("/", async (req, res, next) => {
 router.post("/", validateBody(createReportSchema), async (req, res, next) => {
     try {
         let agentName = "";
+        let verifiedAgentId = null;
         if (req.validatedBody.agentId) {
             const agent = await repos.agents.findOne({ _id: req.validatedBody.agentId, userId: req.user.id });
-            if (agent) agentName = agent.name;
+            if (!agent) return res.status(404).json({ error: "Selected agent not found." });
+            agentName = agent.name;
+            verifiedAgentId = agent._id;
+        }
+        let verifiedTaskId = null;
+        if (req.validatedBody.taskId) {
+            const task = await repos.tasks.findOne({ _id: req.validatedBody.taskId, userId: req.user.id });
+            if (!task) return res.status(404).json({ error: "Selected task not found." });
+            verifiedTaskId = task._id;
         }
         const { report, file } = await createStructuredReport({
             ...req.validatedBody,
+            agentId: verifiedAgentId,
+            taskId: verifiedTaskId,
             userId: req.user.id,
             generationMetadata: { agentName, source: "manual_or_api" },
         });

@@ -5,9 +5,19 @@ import { repos } from "../db/repositories.js";
 let ioInstance = null;
 
 export function initSocketServer(httpServer, allowedOrigins = []) {
+    const originOption =
+        typeof allowedOrigins === "function"
+            ? allowedOrigins
+            : (origin, callback) => {
+                  if (!origin || allowedOrigins.includes(origin)) {
+                      return callback(null, true);
+                  }
+                  return callback(new Error("Origin not allowed"), false);
+              };
+
     ioInstance = new SocketIOServer(httpServer, {
         cors: {
-            origin: allowedOrigins.length ? allowedOrigins : true,
+            origin: originOption,
             credentials: true,
         },
         path: "/socket.io",

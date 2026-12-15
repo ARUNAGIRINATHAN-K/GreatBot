@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: GreatBot Autonomous AI Agent Platform API
   version: 1.0.0
-  description: REST API for managing persistent AI agents, long-term memory, background tasks, human approvals, schedules, integrations, files, notifications, and audit activity.
+  description: REST API for managing persistent AI agents, multi-agent coordination, streaming conversations, structured reports, dedicated image generation, long-term memory, schedules, integrations, approvals, files, notifications, and audit activity.
 servers:
   - url: /api/v1
 components:
@@ -26,6 +26,12 @@ paths:
       security: []
       responses:
         "200": { description: Authenticated session returned }
+  /auth/session:
+    post:
+      summary: Silently check and rotate an active refresh-cookie session (returns 200 with authenticated boolean)
+      security: []
+      responses:
+        "200": { description: Session state returned }
   /auth/refresh:
     post:
       summary: Rotate access token using HttpOnly refresh cookie
@@ -34,9 +40,9 @@ paths:
         "200": { description: Fresh accessToken returned }
   /auth/logout:
     post:
-      summary: Invalidate refresh cookie and session
+      summary: Revoke user tokenVersion and clear refresh cookie
       responses:
-        "200": { description: Logged out }
+        "200": { description: Logged out and session revoked }
   /auth/me:
     get:
       summary: Get current authenticated user
@@ -44,7 +50,7 @@ paths:
         "200": { description: Current user object }
   /dashboard:
     get:
-      summary: Get live workspace summary, stats, active tasks, pending approvals, and recent activity
+      summary: Get live workspace summary, exact counts, active tasks, pending approvals, and recent activity
       responses:
         "200": { description: Dashboard payload }
   /users/profile:
@@ -63,9 +69,9 @@ paths:
         "200": { description: Preferences updated }
   /users/change-password:
     post:
-      summary: Change account password and rotate tokenVersion
+      summary: Change account password, revoke other devices via tokenVersion, and issue fresh session token
       responses:
-        "200": { description: Password changed }
+        "200": { description: Password changed and current session rotated }
   /agents:
     get:
       summary: List user agents
@@ -88,35 +94,73 @@ paths:
       summary: Soft-delete agent
       responses:
         "200": { description: Agent deleted }
-  /agents/{id}/chat:
+  /agents/{id}/toggle:
     post:
-      summary: Send a message to an agent (persists conversation, runs tools, extracts memories)
+      summary: Pause or resume an agent
       responses:
-        "200": { description: Assistant reply and tool results }
+        "200": { description: Agent status toggled }
+  /agents/{id}/activity:
+    get:
+      summary: Get per-agent activity logs and recent tasks
+      responses:
+        "200": { description: Agent activity payload }
   /conversations:
     get:
-      summary: List user conversations
+      summary: List and search conversations across agents
       responses:
         "200": { description: Conversations list }
-  /conversations/{id}/messages:
+  /conversations/agent/{agentId}:
     get:
-      summary: List persistent messages in a conversation
+      summary: Load or search an agent's persistent conversation
       responses:
-        "200": { description: Messages list }
+        "200": { description: Conversation, messages, and pending approvals }
+  /conversations/agent/{agentId}/messages:
+    post:
+      summary: Send a message to an agent (persists history, runs tools, extracts memories)
+      responses:
+        "201": { description: Assistant reply and tool results }
+    delete:
+      summary: Clear an agent's conversation history
+      responses:
+        "200": { description: Conversation cleared }
+  /conversations/agent/{agentId}/messages/stream:
+    post:
+      summary: Stream an agent reply via Server-Sent Events (status, tool, chunk, done, error)
+      responses:
+        "200": { description: SSE event stream }
+  /conversations/agent/{agentId}/escalate-task:
+    post:
+      summary: Launch a single or multi-agent background task directly from chat
+      responses:
+        "201": { description: Background task created and enqueued }
   /tasks:
     get:
-      summary: List background and autonomous tasks
+      summary: List background and coordinated tasks
       responses:
         "200": { description: Tasks list }
     post:
-      summary: Create and enqueue an autonomous background task
+      summary: Create and enqueue a single-agent task or multi-agent parent objective with subtasks
       responses:
         "201": { description: Task queued }
   /tasks/{id}:
     get:
-      summary: Get task details, step timeline, approvals, and generated files
+      summary: Get task details, step timeline, subtasks, approvals, generated files, and verified sources
       responses:
         "200": { description: Task detail payload }
+    delete:
+      summary: Delete a task and associated steps
+      responses:
+        "200": { description: Task deleted }
+  /tasks/{id}/subtasks:
+    post:
+      summary: Add a child subtask to a parent objective
+      responses:
+        "201": { description: Subtask added }
+  /tasks/{id}/reassign:
+    patch:
+      summary: Reassign task ownership to another active agent
+      responses:
+        "200": { description: Task reassigned }
   /tasks/{id}/pause:
     post:
       summary: Pause a queued or running task
@@ -134,9 +178,41 @@ paths:
         "200": { description: Task cancelled }
   /tasks/{id}/retry:
     post:
-      summary: Retry a failed or cancelled task
+      summary: Retry a blocked, failed, or cancelled task
       responses:
         "200": { description: Task re-queued }
+  /reports:
+    get:
+      summary: List and search structured reports
+      responses:
+        "200": { description: Reports list }
+    post:
+      summary: Generate a structured downloadable report (md, pdf, docx, html, csv, json)
+      responses:
+        "201": { description: Report and linked file created }
+  /reports/{id}:
+    get:
+      summary: Get structured report details and download link
+      responses:
+        "200": { description: Report details }
+    patch:
+      summary: Rename or update report folder and tags
+      responses:
+        "200": { description: Report updated }
+    delete:
+      summary: Delete a report and its linked file
+      responses:
+        "200": { description: Report deleted }
+  /models:
+    get:
+      summary: Get text & image model capability registry, server env status, defaults, and usage stats
+      responses:
+        "200": { description: Model registry payload }
+  /models/defaults:
+    patch:
+      summary: Save workspace default text and image provider/model routing preferences
+      responses:
+        "200": { description: Defaults updated }
   /approvals:
     get:
       summary: List approval requests
@@ -149,7 +225,7 @@ paths:
         "200": { description: Approval granted }
   /approvals/{id}/reject:
     post:
-      summary: Reject a gated action and mark the parent task cancelled/failed
+      summary: Reject a gated action and halt the parent task safely
       responses:
         "200": { description: Approval rejected }
   /memories:
@@ -161,6 +237,11 @@ paths:
       summary: Create or deduplicate a memory entry
       responses:
         "201": { description: Memory stored }
+  /memories/search:
+    get:
+      summary: Hybrid semantic and lexical memory search
+      responses:
+        "200": { description: Ranked memories }
   /memories/{id}:
     patch:
       summary: Update a memory entry
@@ -204,6 +285,12 @@ paths:
       summary: Initiate OAuth2 connection or save encrypted HTTP API config
       responses:
         "200": { description: Connection response }
+  /integrations/{provider}/callback:
+    get:
+      summary: Handle OAuth2 callback and encrypt tokens at rest
+      security: []
+      responses:
+        "302": { description: Redirects to /integrations after token exchange }
   /integrations/{provider}/test:
     post:
       summary: Run integration health check
@@ -216,26 +303,45 @@ paths:
         "200": { description: Disconnected }
   /files:
     get:
-      summary: List workspace files and generated reports
+      summary: List workspace files, reports, uploads, and generated images
       responses:
         "200": { description: Files list }
     post:
       summary: Create a validated workspace text/markdown/json/csv file
       responses:
         "201": { description: File stored }
+  /files/upload:
+    post:
+      summary: Upload a file with extension allowlist, magic-byte validation, and 10MB cap
+      responses:
+        "201": { description: File uploaded }
+  /files/generate-image:
+    post:
+      summary: Generate an image asset via dedicated image adapters (rejects text-only models)
+      responses:
+        "201": { description: Image generated and saved }
+  /files/{id}/preview:
+    get:
+      summary: Get authenticated inline preview (text/markdown/JSON/CSV or base64 image data URL)
+      responses:
+        "200": { description: Preview payload }
   /files/{id}/download:
     get:
       summary: Download an authenticated file with strict tenant ownership check
       responses:
         "200": { description: File stream }
   /files/{id}:
+    patch:
+      summary: Rename file or update folder, tags, and category
+      responses:
+        "200": { description: File updated }
     delete:
       summary: Delete a workspace file
       responses:
         "200": { description: File deleted }
   /activity:
     get:
-      summary: List real-time audit activity events
+      summary: List filterable real-time audit activity events
       responses:
         "200": { description: Activity events }
   /notifications:
@@ -253,9 +359,9 @@ paths:
       summary: Mark all notifications as read
       responses:
         "200": { description: All marked read }
-  /webhooks/{source}:
+  /webhooks/{agentId}:
     post:
-      summary: Receive HMAC-SHA256 signed external webhook events and optionally trigger tasks
+      summary: Receive HMAC-SHA256 signed external webhook events and enqueue an agent task
       security: []
       responses:
-        "202": { description: Event accepted }
+        "202": { description: Event accepted and task queued }

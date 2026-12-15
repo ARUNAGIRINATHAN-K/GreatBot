@@ -32,6 +32,10 @@ export const env = {
     isVercel,
     port: Number(process.env.PORT || 3000),
     clientUrl: resolveClientUrl(),
+    corsAllowedOrigins: (process.env.CORS_ALLOWED_ORIGINS || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
     dataDir,
     filesDir: path.join(dataDir, "files"),
     mongodbUri: (process.env.MONGODB_URI || "").trim(),

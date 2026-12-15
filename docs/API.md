@@ -20,7 +20,7 @@ Base URL: `/api/v1`
 
 Full machine-readable contract: [`docs/openapi.yaml`](./openapi.yaml).
 
-- **Auth**: `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `GET /auth/me`
+- **Auth**: `POST /auth/register`, `POST /auth/login`, `POST /auth/session`, `POST /auth/refresh`, `POST /auth/logout`, `GET /auth/me`
 - **Dashboard**: `GET /dashboard`
 - **Users & Preferences**: `GET /users/profile`, `PATCH /users/profile`, `PATCH /users/preferences`, `POST /users/change-password`
 - **Agents**: `GET /agents`, `POST /agents`, `GET /agents/:id`, `PATCH /agents/:id`, `POST /agents/:id/toggle`, `GET /agents/:id/activity`, `DELETE /agents/:id`
@@ -54,7 +54,7 @@ Full machine-readable contract: [`docs/openapi.yaml`](./openapi.yaml).
   - `PATCH /models/defaults` — Save user default text and image provider/model routing preferences
 - **Approvals**: `GET /approvals`, `POST /approvals/:id/approve`, `POST /approvals/:id/reject`
 - **Long-Term Memory**: `GET /memories`, `GET /memories/search`, `POST /memories`, `PATCH /memories/:id`, `DELETE /memories/:id`
-- **Schedules**: `GET /schedules`, `POST /schedules`, `PATCH /schedules/:id`, `POST /schedules/:id/toggle`, `POST /schedules/:id/run-now`, `DELETE /schedules/:id`
+- **Schedules**: `GET /schedules`, `POST /schedules`, `POST /schedules/:id/toggle`, `POST /schedules/:id/run-now`, `DELETE /schedules/:id`
 - **Integrations**: `GET /integrations`, `POST /integrations/:provider/connect`, `GET /integrations/:provider/callback`, `POST /integrations/:provider/test`, `DELETE /integrations/:provider`
 - **Activity & Notifications**:
   - `GET /activity?agentId=&taskId=&eventType=&status=&severity=&from=&to=` — Filterable execution audit log
@@ -65,7 +65,7 @@ Full machine-readable contract: [`docs/openapi.yaml`](./openapi.yaml).
 
 Connect to `/socket.io` with `auth: { token: "<jwt-access-token>" }`. Authenticated sockets join isolated room `user:<userId>`.
 
-- `task:updated` — Task and subtask state/progress transitions (`queued`, `planning`, `running`, `waiting_approval`, `completed`, `failed`, `cancelled`, `paused`)
+- `task:updated` — Task and subtask state/progress transitions (`queued`, `planning`, `running`, `waiting_approval`, `blocked`, `completed`, `failed`, `cancelled`, `paused`)
 - `task:step` — Individual step logs appended to an active task
 - `approval:created` / `approval:resolved` — Human approval lifecycle events
 - `notification:created` — Proactive user notification pushed in real time

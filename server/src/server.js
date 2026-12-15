@@ -7,7 +7,7 @@ import { env } from "./config/env.js";
 import { connectDatabase, disconnectDatabase } from "./config/database.js";
 import { initQueues, stopQueues } from "./queues/queueManager.js";
 import { initSocketServer } from "./sockets/socketServer.js";
-import { createApp } from "./app.js";
+import { createApp, isAllowedOrigin } from "./app.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "../..");
@@ -28,7 +28,12 @@ async function startServer() {
 
     const app = createApp();
     const httpServer = http.createServer(app);
-    initSocketServer(httpServer, [env.clientUrl, "http://localhost:3000", "http://localhost:5173"]);
+    initSocketServer(httpServer, (origin, callback) => {
+        if (isAllowedOrigin(origin, null)) {
+            return callback(null, true);
+        }
+        return callback(new Error("Origin not allowed"), false);
+    });
 
     const useProdStatic = env.isProd || process.env.SERVE_STATIC === "true";
 

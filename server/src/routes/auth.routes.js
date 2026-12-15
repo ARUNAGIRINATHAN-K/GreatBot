@@ -181,6 +181,22 @@ router.post("/refresh", authRateLimiter, verifyCsrfHeader, async (req, res) => {
 });
 
 router.post("/logout", verifyCsrfHeader, async (req, res) => {
+    try {
+        const refreshToken = getRefreshCookie(req);
+        if (refreshToken) {
+            const payload = verifyRefreshToken(refreshToken);
+            const user = await repos.users.findById(payload.sub);
+            if (user) {
+                const nextVersion = (user.authMeta?.tokenVersion || 0) + 1;
+                await repos.users.updateOne(
+                    { _id: user._id },
+                    { $set: { "authMeta.tokenVersion": nextVersion } }
+                );
+            }
+        }
+    } catch {
+        // Ignore expired or invalid cookie on logout — still clear cookie
+    }
     clearRefreshCookie(req, res);
     return res.json({ success: true });
 });

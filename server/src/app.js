@@ -12,16 +12,16 @@ import { apiRateLimiter } from "./middleware/rateLimit.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import apiV1Routes from "./routes/index.js";
 
-function isAllowedOrigin(origin, req) {
+export function isAllowedOrigin(origin, req) {
     if (!origin) return true;
     if (origin === env.clientUrl) return true;
+    if (env.corsAllowedOrigins.includes(origin)) return true;
     try {
         const parsed = new URL(origin);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
         const requestHost = req?.headers?.["x-forwarded-host"] || req?.headers?.host;
-        if (requestHost && parsed.host === requestHost) return true;
-        if (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") return true;
-        if (parsed.hostname.endsWith(".run.app")) return true;
-        if (parsed.hostname.endsWith(".vercel.app")) return true;
+        if (requestHost && parsed.host === String(requestHost).split(",")[0].trim()) return true;
+        if (!env.isProd && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")) return true;
     } catch {
         return false;
     }
