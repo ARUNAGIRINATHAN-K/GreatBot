@@ -2,7 +2,7 @@ import express from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { repos } from "../db/repositories.js";
-import { requireAuth, sanitizeUser } from "../middleware/auth.js";
+import { requireAuth, sanitizeUser, setRefreshCookie, signAccessToken, signRefreshToken } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
 import { getProviderCatalog } from "../ai/modelRouter.js";
 import { DEFAULT_TOOL_POLICIES } from "../tools/permissions.js";
@@ -74,11 +74,22 @@ router.post("/change-password", validateBody(changePasswordSchema), async (req, 
         }
         const passwordHash = await bcrypt.hash(newPassword, 10);
         const nextVersion = (req.userRecord.authMeta?.tokenVersion || 0) + 1;
-        await repos.users.updateOne(
+        const updatedUser = await repos.users.updateOne(
             { _id: req.user.id },
             { $set: { passwordHash, "authMeta.tokenVersion": nextVersion } }
         );
-        return res.json({ success: true, message: "Password updated. Please sign in again on other devices." });
+        const sessionUser = updatedUser || {
+            ...req.userRecord,
+            authMeta: { ...(req.userRecord.authMeta || {}), tokenVersion: nextVersion },
+        };
+        const accessToken = signAccessToken(sessionUser);
+        const refreshToken = signRefreshToken(sessionUser);
+        setRefreshCookie(req, res, refreshToken);
+        return res.json({
+            success: true,
+            accessToken,
+            message: "Password updated. Other active sessions have been signed out.",
+        });
     } catch (err) {
         return next(err);
     }

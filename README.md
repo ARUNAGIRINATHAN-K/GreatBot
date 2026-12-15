@@ -5,7 +5,7 @@
 **Self-hosted autonomous AI agent runtime with multi-agent DAG coordination, 4-tier long-term memory, human-in-the-loop approvals, and durable background workers that keep running after you close the tab.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Build & Tests](https://img.shields.io/badge/tests-15%20passing-brightgreen.svg)](#development--testing)
+[![Build & Tests](https://img.shields.io/badge/tests-31%20passing-brightgreen.svg)](#cli-commands)
 [![Version](https://img.shields.io/badge/version-1.0.0-informational.svg)](./package.json)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](./client/package.json)
 [![Express 5](https://img.shields.io/badge/Express-5-000000?logo=express&logoColor=white)](./server/package.json)
@@ -13,7 +13,7 @@
 
 <br />
 
-![Demo](./assets/demo.gif)
+<img src="./client/public/logo.svg" alt="GreatBot" width="140" />
 
 </div>
 
@@ -25,7 +25,7 @@ Most AI chat interfaces stop working the moment you close a browser tab, forget 
 
 | Conventional AI Chatbots | GreatBot |
 | :--- | :--- |
-| Work dies when the browser tab closes or refreshes | **Durable background workers** execute an 11-state task machine with step checkpoints and stale-lease recovery |
+| Work dies when the browser tab closes or refreshes | **Durable background workers** execute a 12-state task machine with step checkpoints and stale-lease recovery |
 | Single stateless prompt window forgets preferences and prior runs | **4-tier memory engine** (working, episodic, semantic, procedural) extracts, deduplicates, and retrieves context automatically |
 | Complex workflows require manual copy-pasting between prompts | **Multi-agent DAG coordinator** breaks parent objectives into dependent subtasks across specialized agents with cycle detection |
 | Tools either run blindly with full access or are disabled completely | **Deterministic 3-level policy gate** (`ALLOW`, `APPROVAL_REQUIRED`, `DENY`) pauses high-impact tool calls until approved in real time |
@@ -36,11 +36,11 @@ Most AI chat interfaces stop working the moment you close a browser tab, forget 
 ## Key Features
 
 - **Coordinate Multi-Agent DAGs Safely**: Assign parent objectives with explicit or auto-generated subtasks across specialized agents, enforce dependency ordering with circular-dependency rejection, pass scoped upstream outputs without leaking private agent permissions, and cap concurrency (`MAX_CONCURRENT_TASKS_PER_USER`, `MAX_SUBTASKS_PER_PARENT`, `MAX_DELEGATION_DEPTH`).
-- **Run Always-On Background Workers**: Execute long-running tasks through a validated 11-state lifecycle (`idle`, `planning`, `queued`, `running`, `waiting_approval`, `waiting_input`, `sleeping`, `paused`, `completed`, `failed`, `cancelled`) backed by BullMQ/Redis or an in-process worker, with step-by-step checkpoints and automatic crash recovery on startup.
+- **Run Always-On Background Workers**: Execute long-running tasks through a validated 12-state lifecycle (`idle`, `planning`, `queued`, `running`, `waiting_approval`, `waiting_input`, `sleeping`, `paused`, `blocked`, `completed`, `failed`, `cancelled`) backed by BullMQ/Redis or an in-process worker, with step-by-step checkpoints and automatic crash recovery on startup.
 - **Enforce Deterministic Tool & Approval Policies**: Gate every tool invocation outside the LLM using per-agent overrides (`ALLOW`, `APPROVAL_REQUIRED`, `DENY`), SSRF-checked outbound HTTP/web extraction, prompt-injection data boundaries, and AES-256-GCM encrypted OAuth credential storage for Gmail, Google Calendar, Google Drive, GitHub, and custom HTTP APIs.
 - **Stream Persistent Agent Chats & Trigger Automations**: Hold separate, searchable, SSE-streaming conversations with each agent (supporting validated file attachments and one-click task escalation), schedule cron/interval/one-time jobs, or fire background tasks via HMAC-SHA256 signed webhooks.
 - **Generate 6-Format Reports & Dedicated AI Images**: Export structured reports directly to Markdown (`.md`), PDF (`.pdf` via `pdfkit`), Word (`.docx` via `docx`), sanitized HTML (`.html`), CSV (`.csv`), and JSON (`.json`), and route image generation strictly to dedicated image adapters (`openai_images`, `gemini_images`, `stability`)—never mixing image calls with text-only models.
-- **Route Across Providers Without Vendor Lock-In**: Switch seamlessly between Gemini (`@google/genai`), Groq, OpenAI, and Anthropic for text/tool-calling—and Tavily, Brave, Serper, or DuckDuckGo for web search—with all API keys kept strictly in server environment variables and per-user usage tracked automatically.
+- **Route Across Providers Without Vendor Lock-In**: Switch seamlessly between Gemini (`@google/genai`), Groq, OpenAI, and Anthropic for text/tool-calling—and Tavily, Brave Search, Exa, Serper, SearXNG, or DuckDuckGo HTML fallback for web research—with honest `blocked` handling when search yields no verifiable results and all API keys kept strictly in server environment variables.
 
 ---
 
@@ -74,8 +74,8 @@ Open **`http://localhost:3000`**, create an account, and launch your first agent
 | `npm run worker` | Runs the standalone background worker (`server/src/worker.js`) for horizontally scaled BullMQ deployments |
 | `npm run build` | Builds the React 19 + Tailwind CSS 4 production bundle in `client/dist` |
 | `npm run start` | Runs the server (`NODE_ENV=production` or `SERVE_STATIC=true` serves `client/dist` directly) |
-| `npm run test` | Executes all 15 automated unit, integration, security, and MVP acceptance tests via `node --test` |
-| `docker compose up --build` | Boots `mongo:7`, `redis:7-alpine`, `api`, and a dedicated `worker` container |
+| `npm run test` | Executes all 31 automated unit, integration, search, security, and MVP acceptance tests via `node --test` |
+| `docker compose up --build` | Boots `mongo:7`, `redis:7-alpine`, `api`, and a dedicated `worker` container (multi-stage build compiles `client/dist` automatically) |
 | `vercel dev` | Runs the multi-service `client` (Vite) and `server` (Express) layout defined in `vercel.json` |
 
 ### Environment Variables
@@ -84,7 +84,7 @@ All secrets stay strictly server-side (zero API key inputs exist in the client U
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `PORT` / `CLIENT_URL` | `3000` / `http://localhost:3000` | HTTP port and allowed CORS/Socket.IO origin |
+| `PORT` / `CLIENT_URL` / `CORS_ALLOWED_ORIGINS` | `3000` / `http://localhost:3000` / *(empty)* | HTTP port, primary origin, and optional comma-separated extra CORS/Socket.IO allowlist |
 | `GREATBOT_DATA_DIR` | `.greatbot-data` | Local storage path for generated files, uploads, and local disk store |
 | `MONGODB_URI` | *(empty — local disk fallback)* | MongoDB connection string for Mongoose persistence across all 15 collections |
 | `REDIS_URL` | *(empty — in-process fallback)* | Redis URL enabling BullMQ distributed task & scheduler queues |
@@ -96,7 +96,7 @@ All secrets stay strictly server-side (zero API key inputs exist in the client U
 | `OPENAI_API_KEY` / `OPENAI_MODEL` | `gpt-4o-mini` | OpenAI text provider (also enables `OPENAI_IMAGE_MODEL=gpt-image-1`) |
 | `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` | `claude-3-5-sonnet-latest` | Anthropic Claude text/tool-calling credentials and model |
 | `STABILITY_API_KEY` / `STABILITY_IMAGE_MODEL` | `stable-image-core` | Stability AI dedicated image generation adapter (`GEMINI_IMAGE_MODEL=gemini-3.1-flash-lite-image`) |
-| `TAVILY_API_KEY` / `SERPER_API_KEY` / `BRAVE_SEARCH_API_KEY` | *(DuckDuckGo fallback)* | Optional search provider keys for `web_search` and `web_research` tools |
+| `SEARCH_PROVIDER` / `SEARCH_FALLBACK_PROVIDERS` | `auto` / `tavily,brave,exa,serper,searxng,duckduckgo` | Primary web search provider and fallback chain (`TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY`, `EXA_API_KEY`, `SERPER_API_KEY`, `SEARXNG_BASE_URL`, `DUCKDUCKGO_ENABLED`) |
 | `MAX_CONCURRENT_TASKS_PER_USER` / `MAX_SUBTASKS_PER_PARENT` | `6` / `8` | Multi-agent resource bounds (`MAX_TASK_STEPS=12`, `MAX_DELEGATION_DEPTH=2`, `TASK_TIMEOUT_MS=600000`) |
 
 ---
@@ -232,7 +232,7 @@ flowchart LR
     subgraph Runtime["Shared Autonomous Runtime & Workers (server/src/worker.js)"]
         Q["Queue & Scheduler\n(BullMQ/Redis or In-Process)"]
         COORD["Multi-Agent DAG Coordinator\n(Cycle Guard · Bounded Concurrency)"]
-        ORCH["11-State Orchestrator\n(Checkpoints · Leases · Approvals)"]
+        ORCH["12-State Orchestrator\n(Checkpoints · Leases · Approvals)"]
         MEM["4-Tier Memory Engine\n(Extract · Dedupe · Hybrid Rank)"]
         TOOLS["Tool Registry & Policy Gate\n(SSRF Guard · Search · Reports · Images)"]
     end
@@ -242,7 +242,7 @@ flowchart LR
         FS[("Confined File Vault\n(.greatbot-data/files)")]
         LLM["Text LLMs\n(Gemini · Groq · OpenAI · Anthropic)"]
         IMG["Dedicated Image Adapters\n(OpenAI Images · Gemini Images · Stability)"]
-        APPS["Integrations & Web\n(Tavily/Brave/Serper/DDG · Gmail · GitHub · HTTP)"]
+        APPS["Integrations & Web\n(Tavily/Brave/Exa/Serper/SearXNG/DDG · Gmail · GitHub · HTTP)"]
     end
 
     UI -->|"REST + SSE"| ROUTES
@@ -279,14 +279,14 @@ greatbot/
 │   │   ├── modules/        # Activity, approvals, files, integrations, memory, reports, scheduler
 │   │   ├── queues/         # BullMQ + Redis queues with automatic in-process fallback
 │   │   ├── routes/         # 16 Express v5 route modules mounted under /api/v1
-│   │   ├── runtime/        # 11-state machine, orchestrator, multi-agent coordinator, checkpoints
-│   │   ├── sockets/        # JWT-authenticated Socket.IO server
-│   │   ├── tools/          # Built-in tools (web search/research, browser, reports, images, HTTP) + policy gate
+│   │   ├── runtime/        # 12-state machine, orchestrator, multi-agent coordinator, checkpoints
+│   │   ├── sockets/        # JWT-authenticated Socket.IO server with strict origin validation
+│   │   ├── tools/          # 15 built-in tools (web search/research, browser, reports, images, HTTP, integrations) + policy gate
 │   │   ├── server.js       # Main API + Socket.IO + Vite/static entrypoint
 │   │   ├── worker.js       # Standalone background worker entrypoint
 │   │   └── vercel.js       # Serverless Express entrypoint for Vercel Services
-│   └── tests/              # Unit, integration, security, and MVP acceptance suites (node:test)
-├── docs/                   # API.md, ARCHITECTURE.md, SECURITY.md, DEPLOYMENT.md, openapi.yaml
+│   └── tests/              # Unit, integration, security, search/research, and MVP acceptance suites (node:test)
+├── docs/                   # API, architecture, security, deployment, OpenAPI, and pre-release audit docs
 ├── docker-compose.yml      # Full production stack (MongoDB 7, Redis 7, API, Worker)
 └── vercel.json             # Multi-service Vercel deployment (client + server)
 ```
@@ -297,24 +297,25 @@ greatbot/
 
 ### Roadmap
 
-*(Tracked from planned post-MVP architectural extensions in [`PRD.md`](./PRD.md); there are currently no unresolved `TODO`/`FIXME` items in the codebase.)*
+*(Tracked from planned post-MVP architectural extensions in [`PRD.md`](./PRD.md) and [`docs/IMPLEMENTATION_STATUS.md`](./docs/IMPLEMENTATION_STATUS.md); there are currently no unresolved `TODO`/`FIXME` items in the codebase.)*
 
+- [ ] Executable Google Calendar (`calendar_list`, `calendar_create_event`) and Google Drive (`drive_search`) tool adapters (OAuth plumbing and policy definitions are already in place)
+- [ ] Redis/database-backed OAuth state store and webhook replay-window protection for multi-instance deployments
 - [ ] Native MongoDB Atlas `$vectorSearch` index integration for large-scale semantic memory recall
 - [ ] Sandboxed remote Playwright browser farm for authenticated multi-page web automation
 - [ ] Outbound notification channels (Slack webhooks, SMTP email digests, Web Push API)
-- [ ] Multi-region BullMQ worker autoscaling metrics and OpenTelemetry trace export
 
 ### Contributing
 
-Contributions, bug reports, and new tool/provider adapters are welcome.
+Contributions, bug reports, and new tool/provider adapters are welcome. Please read [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`SECURITY.md`](./SECURITY.md) before opening a PR.
 
 1. **Fork & Branch**: Fork the repository and create a topic branch from `main` (`git checkout -b feat/your-feature`).
 2. **Develop Locally**: Run `npm install`, copy `.env.example` to `.env`, and start the stack with `npm run dev`.
 3. **Keep Secrets Server-Side**: Never commit `.env` files, API keys, or client-side credential forms. All new endpoints must enforce `requireAuth`, `userId` scoping, and Zod input validation.
 4. **Verify Before Opening a PR**:
    ```bash
-   NODE_ENV=test npm test   # Runs all unit, integration, security, and acceptance tests
-   npm run build            # Verifies the React production bundle compiles cleanly
+   npm test       # Runs all unit, integration, security, search, and acceptance tests (31 tests)
+   npm run build  # Verifies the React production bundle compiles cleanly
    ```
 5. **Open a Pull Request**: Describe the problem solved, include test coverage for new routes/tools/runtime behavior, and reference any related issues.
 
@@ -322,8 +323,10 @@ Contributions, bug reports, and new tool/provider adapters are welcome.
 
 - [API Reference (`docs/API.md`)](./docs/API.md) & [OpenAPI 3.1 Spec (`docs/openapi.yaml`)](./docs/openapi.yaml)
 - [System Architecture (`docs/ARCHITECTURE.md`)](./docs/ARCHITECTURE.md)
-- [Security Architecture (`docs/SECURITY.md`)](./docs/SECURITY.md)
-- [Deployment Guide (`docs/DEPLOYMENT.md`)](./docs/DEPLOYMENT.md)
+- [Security Architecture (`docs/SECURITY.md`)](./docs/SECURITY.md) & [Security Policy (`SECURITY.md`)](./SECURITY.md)
+- [Deployment Guide (`docs/DEPLOYMENT.md`)](./docs/DEPLOYMENT.md) & [Development Guide (`docs/DEVELOPMENT.md`)](./docs/DEVELOPMENT.md)
+- [Pre-Release Audit (`docs/PRE_RELEASE_AUDIT.md`)](./docs/PRE_RELEASE_AUDIT.md) | [Feature Verification (`docs/FEATURE_VERIFICATION.md`)](./docs/FEATURE_VERIFICATION.md) | [Security Audit (`docs/SECURITY_AUDIT.md`)](./docs/SECURITY_AUDIT.md) | [Release Checklist (`docs/RELEASE_CHECKLIST.md`)](./docs/RELEASE_CHECKLIST.md)
+- [Implementation Status (`docs/IMPLEMENTATION_STATUS.md`)](./docs/IMPLEMENTATION_STATUS.md) & [Changelog (`CHANGELOG.md`)](./CHANGELOG.md)
 
 ---
 

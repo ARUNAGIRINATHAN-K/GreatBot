@@ -43,11 +43,25 @@ export function Markdown({ content, className = "" }) {
                     tr: ({ children }) => <tr className="hover:bg-zinc-800/40 transition-colors">{children}</tr>,
                     th: ({ children }) => <th className="px-3 py-2 font-medium">{children}</th>,
                     td: ({ children }) => <td className="px-3 py-2 text-zinc-300">{children}</td>,
-                    a: ({ href, children }) => (
-                        <a href={href} target="_blank" rel="noopener noreferrer" className="text-orange-400 hover:text-orange-300 underline font-medium break-all">
-                            {children}
-                        </a>
-                    ),
+                    a: ({ href, children }) => {
+                        let safeHref = "";
+                        try {
+                            const parsed = new URL(String(href || ""), "https://invalid.local");
+                            if (parsed.origin !== "https://invalid.local" && ["http:", "https:", "mailto:"].includes(parsed.protocol)) {
+                                safeHref = parsed.href;
+                            }
+                        } catch {
+                            safeHref = "";
+                        }
+                        if (!safeHref) {
+                            return <span className="text-zinc-300 underline break-all">{children}</span>;
+                        }
+                        return (
+                            <a href={safeHref} target="_blank" rel="noopener noreferrer" className="text-orange-400 hover:text-orange-300 underline font-medium break-all">
+                                {children}
+                            </a>
+                        );
+                    },
                     hr: () => <hr className="my-4 border-zinc-800" />,
                 }}
             >

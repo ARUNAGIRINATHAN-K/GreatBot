@@ -1,6 +1,6 @@
 import { env } from "../../config/env.js";
 
-function createOpenAICompatProvider({ name, baseUrl, getApiKey, defaultModel }) {
+function createOpenAICompatProvider({ name, baseUrl, getApiKey, defaultModel, isCompatibleModel }) {
     return {
         name,
 
@@ -14,7 +14,7 @@ function createOpenAICompatProvider({ name, baseUrl, getApiKey, defaultModel }) 
                 throw new Error(`${name.toUpperCase()}_API_KEY is not configured on the server.`);
             }
 
-            const resolvedModel = model || defaultModel;
+            const resolvedModel = model && (!isCompatibleModel || isCompatibleModel(model)) ? model : defaultModel;
             const apiMessages = [];
             if (systemInstruction) {
                 apiMessages.push({ role: "system", content: systemInstruction });
@@ -109,6 +109,10 @@ export const groqProvider = createOpenAICompatProvider({
     baseUrl: "https://api.groq.com/openai/v1",
     getApiKey: () => env.groqApiKey,
     defaultModel: env.groqModel,
+    isCompatibleModel: (m) => {
+        const lower = String(m || "").toLowerCase();
+        return !lower.startsWith("gemini-") && !lower.startsWith("claude-") && !lower.startsWith("gpt-");
+    },
 });
 
 export const openaiProvider = createOpenAICompatProvider({
@@ -116,4 +120,8 @@ export const openaiProvider = createOpenAICompatProvider({
     baseUrl: "https://api.openai.com/v1",
     getApiKey: () => env.openaiApiKey,
     defaultModel: env.openaiModel,
+    isCompatibleModel: (m) => {
+        const lower = String(m || "").toLowerCase();
+        return lower.startsWith("gpt-") || lower.startsWith("o1") || lower.startsWith("o3") || lower.startsWith("o4");
+    },
 });

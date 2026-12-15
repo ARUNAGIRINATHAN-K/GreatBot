@@ -78,16 +78,17 @@ export async function generateCompletion(params) {
         for (let attempt = 0; attempt < 2; attempt++) {
             try {
                 const result = await entry.adapter.generate(params);
+                const resolvedModelId = result.model || modelUsed;
                 if (params.userId) {
                     await recordModelUsage({
                         userId: params.userId,
                         providerId,
-                        modelId: modelUsed,
+                        modelId: resolvedModelId,
                         modality: "text",
                         tokenUsage: result.tokenUsage,
                     });
                 }
-                return { ...result, providerId, modelId: modelUsed };
+                return { ...result, providerId, modelId: resolvedModelId };
             } catch (err) {
                 lastErr = err;
                 const statusHint = String(err.message || "");

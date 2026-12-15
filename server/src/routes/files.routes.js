@@ -147,10 +147,23 @@ router.post("/generate-image", validateBody(generateImageSchema), async (req, re
             req.validatedBody.model ||
             (req.validatedBody.provider === "auto" ? user?.preferences?.defaultImageModel || "" : "");
 
+        let verifiedAgentId = null;
+        if (req.validatedBody.agentId) {
+            const ownedAgent = await repos.agents.findOne({ _id: req.validatedBody.agentId, userId: req.user.id });
+            if (!ownedAgent) return res.status(404).json({ error: "Selected agent not found." });
+            verifiedAgentId = ownedAgent._id;
+        }
+        let verifiedTaskId = null;
+        if (req.validatedBody.taskId) {
+            const ownedTask = await repos.tasks.findOne({ _id: req.validatedBody.taskId, userId: req.user.id });
+            if (!ownedTask) return res.status(404).json({ error: "Selected task not found." });
+            verifiedTaskId = ownedTask._id;
+        }
+
         const saved = await generateAndSaveImage({
             userId: req.user.id,
-            agentId: req.validatedBody.agentId || null,
-            taskId: req.validatedBody.taskId || null,
+            agentId: verifiedAgentId,
+            taskId: verifiedTaskId,
             prompt: req.validatedBody.prompt,
             provider,
             model,

@@ -24,7 +24,10 @@ router.get("/", async (req, res, next) => {
             filter.$or = [{ taskId: String(req.query.taskId) }, { parentTaskId: String(req.query.taskId) }];
         }
         if (req.query.eventType && req.query.eventType !== "all") {
-            filter.eventType = { $regex: String(req.query.eventType), $options: "i" };
+            const escapedEventType = String(req.query.eventType)
+                .slice(0, 80)
+                .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            filter.eventType = { $regex: escapedEventType, $options: "i" };
         }
 
         if (req.query.from || req.query.to) {

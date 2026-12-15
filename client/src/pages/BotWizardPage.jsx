@@ -48,16 +48,19 @@ const CAPABILITY_ITEMS = [
     { key: "webSearch", label: "Web Search", desc: "Search the public web for articles, facts, and source URLs." },
     { key: "browserAutomation", label: "Web Page Extraction", desc: "Open public websites safely and extract readable text content." },
     { key: "apiRequests", label: "HTTP API Requests", desc: "Execute SSRF-protected GET/POST/PUT/PATCH requests." },
-    { key: "reportGeneration", label: "Files & Reports", desc: "Generate and persist downloadable MD, CSV, TXT, and JSON files." },
+    { key: "reportGeneration", label: "Files & Reports", desc: "Generate and persist downloadable MD, PDF, DOCX, CSV, HTML, and JSON files." },
+    { key: "imageGeneration", label: "AI Image Generation", desc: "Generate visual assets via dedicated image adapters (OpenAI, Gemini, Stability)." },
     { key: "memoryTools", label: "Persistent Memory", desc: "Recall and store long-term semantic, episodic, and procedural facts." },
     { key: "integrations", label: "Connected Apps", desc: "Access connected Gmail, Calendar, Drive, and GitHub adapters." },
 ];
 
 const PERMISSION_TOOLS = [
     { name: "web_search", label: "Web Search" },
+    { name: "web_research", label: "Multi-Source Web Research" },
     { name: "http_get", label: "HTTP GET" },
     { name: "http_mutate", label: "HTTP POST/PUT/PATCH" },
     { name: "generate_report", label: "Generate File/Report" },
+    { name: "generate_image", label: "Generate AI Image" },
     { name: "delete_file", label: "Delete File" },
     { name: "gmail_send", label: "Send Email (Gmail)" },
     { name: "github_create_issue", label: "Create GitHub Issue" },

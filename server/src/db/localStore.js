@@ -2,11 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { createObjectId } from "../utils/crypto.js";
 
+const FORBIDDEN_PATH_KEYS = new Set(["__proto__", "prototype", "constructor"]);
+
 function getByPath(obj, dotPath) {
     if (!obj || typeof obj !== "object") return undefined;
     const parts = dotPath.split(".");
     let cur = obj;
     for (const p of parts) {
+        if (FORBIDDEN_PATH_KEYS.has(p)) return undefined;
         if (cur === null || cur === undefined) return undefined;
         cur = cur[p];
     }
@@ -15,6 +18,7 @@ function getByPath(obj, dotPath) {
 
 function setByPath(obj, dotPath, value) {
     const parts = dotPath.split(".");
+    if (parts.some((p) => FORBIDDEN_PATH_KEYS.has(p))) return;
     let cur = obj;
     for (let i = 0; i < parts.length - 1; i++) {
         const key = parts[i];

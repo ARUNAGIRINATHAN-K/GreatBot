@@ -68,9 +68,16 @@ router.get("/search", async (req, res, next) => {
 
 router.post("/", validateBody(createMemorySchema), async (req, res, next) => {
     try {
+        let verifiedAgentId = null;
+        if (req.validatedBody.agentId) {
+            const ownedAgent = await repos.agents.findOne({ _id: req.validatedBody.agentId, userId: req.user.id });
+            if (!ownedAgent) return res.status(404).json({ error: "Selected agent not found." });
+            verifiedAgentId = ownedAgent._id;
+        }
         const memory = await createOrDeduplicateMemory({
             userId: req.user.id,
             ...req.validatedBody,
+            agentId: verifiedAgentId,
             source: "manual",
         });
         await recordActivity({

@@ -1,0 +1,44 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Environment variables & local secrets
+.env
+.env.*
+!.env.example
+
+# Local runtime persistence & uploaded/generated files
+.greatbot-data/
+*.sqlite
+*.db
+
+# Build outputs
+dist/
+client/dist/
+build/
+.vite/
+.vercel/
+
+# Test, coverage & browser artifacts
+coverage/
+.playwright-cli/
+playwright-report/
+test-results/
+*.tsbuildinfo
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS & editor metadata
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo

@@ -7,7 +7,7 @@
     "dev": "node src/server.js",
     "start": "node src/server.js",
     "worker": "node src/worker.js",
-    "test": "node --test tests/*.test.js"
+    "test": "NODE_ENV=test node --test tests/*.test.js"
   },
   "dependencies": {
     "@google/genai": "^3.9.0",

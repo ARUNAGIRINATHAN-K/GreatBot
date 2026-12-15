@@ -14,7 +14,10 @@
     "build": "npm run build --workspace=greatbot-client",
     "preview": "npm run preview --workspace=greatbot-client",
     "lint": "npm run build --workspace=greatbot-client",
-    "test": "node --test server/tests/*.test.js"
+    "test": "NODE_ENV=test node --test server/tests/*.test.js"
+  },
+  "overrides": {
+    "ws": ">=8.23.0"
   },
   "dependencies": {
     "@google/genai": "^3.9.0",

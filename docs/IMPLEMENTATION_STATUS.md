@@ -1,85 +1,47 @@
-# GreatBot — Web Search & Research Agent Implementation Status
+# GreatBot — Implementation Status
 
-**Last Updated:** 2026-12-11
-**Scope:** Audit and overhaul of GreatBot's web-search provider architecture, fallback routing, honest research task-completion guards, real-time execution telemetry, frontend task diagnostics, and automated test verification.
-
----
-
-## 1. Root Cause Audit Findings
-
-Inspection of `server/src/tools/builtinTools.js`, `server/src/runtime/orchestrator.js`, `server/src/runtime/stateMachine.js`, and `client/src/pages/TaskDetailPage.jsx` revealed four compounding defects behind the zero-result DuckDuckGo loop and false `"I have completed your request."` responses:
-
-1. **Wrong DuckDuckGo Endpoint:** `runSearchAdapter()` queried `https://api.duckduckgo.com/?format=json` — DuckDuckGo's Instant Answer (Wikipedia/infobox) endpoint rather than a general web search index. Multi-word research queries (e.g., `"daily walking improves sleep quality recent study 2024"`) routinely returned empty `AbstractText` and empty `RelatedTopics`.
-2. **Silent HTTP Failure Swallowing & No Fallback:** `runSearchAdapter()` neither checked HTTP status codes (`403`/`429`/`5xx`/`202` bot challenges) from `safeFetch` nor attempted fallback providers when a provider failed or returned `0` results.
-3. **Zero Results Treated as Successful Tool Execution:** `web_search` returned a successful tool result (`"Found 0 web results via duckduckgo..."`), allowing the agent to mark the step `completed` and retry rephrased queries repeatedly without a query cache or failure circuit breaker.
-4. **Unconditional False Completion:**
-   - In `executeSingleTask()` (`server/src/runtime/orchestrator.js`), tasks transitioned unconditionally to `completed` (`progress: 100`) whenever the LLM stopped calling tools, even when every web search returned `0` results.
-   - In `executeChatTurn()` (`server/src/runtime/orchestrator.js`), exhausting the 5-step tool loop or receiving an empty final response fell back directly to `finalText || "I have completed your request."`.
+**Last Updated:** 2026-12-15  
+**Current Version:** `1.0.0` (Pre-GitHub Publication Candidate)
 
 ---
 
-## 2. Completed Work
+## 1. Current Platform Status Summary
 
-### Modular Search-Provider Architecture (`server/src/tools/search/`)
-- **`types.js`**: Standardized search result normalization (`title`, `url`, `snippet`, `source`, `publishedDate`, `retrievedAt`, `provider`), strict `http:`/`https:` URL validation, canonical URL deduplication (stripping `www.`, hashes, trailing slashes, and tracking query parameters), query normalization, and structured `SearchProviderError` codes (`NOT_CONFIGURED`, `TIMEOUT`, `HTTP_401`, `HTTP_403`, `HTTP_429`, `HTTP_5XX`, `BLOCKED_RESPONSE`, `INVALID_RESPONSE`, `EMPTY_RESULTS`, `NETWORK_ERROR`).
-- **`providers.js`**: Implemented a shared `BaseSearchProvider` contract (`search`, `normalizeResults`, `handleErrors`, `isConfigured`) for:
-  - **Tavily** (`TAVILY_API_KEY`)
-  - **Brave Search** (`BRAVE_SEARCH_API_KEY`)
-  - **Exa** (`EXA_API_KEY`)
-  - **Serper** (`SERPER_API_KEY`)
-  - **SearXNG** (`SEARXNG_BASE_URL` — optional self-hosted provider)
-  - **DuckDuckGo** (`DUCKDUCKGO_ENABLED` — optional best-effort HTML search adapter with bot-challenge `202`/CAPTCHA detection and `uddg` redirect unwrapping; never assumes Instant Answer API provides full web search)
-- **`searchService.js`**: Implemented configurable priority ordering (`SEARCH_PROVIDER`, `SEARCH_FALLBACK_PROVIDERS`), bounded exponential backoff + jitter retries on transient errors (`TIMEOUT`, `HTTP_429`, `HTTP_5XX`, `NETWORK_ERROR`), immediate fallback on `HTTP_401`/`HTTP_403`/`BLOCKED_RESPONSE`/`INVALID_RESPONSE`/`EMPTY_RESULTS`, per-run query deduplication cache, and structured telemetry event emission.
-- **`server/src/config/env.js` & `.env.example`**: Added all search provider and timeout/retry environment variables strictly server-side (`process.env` only).
+GreatBot `v1.0.0` implements the full self-hosted multi-agent platform architecture end-to-end:
 
-### Research Tools, Completion Guards & Real-Time Logs
-- **`server/src/runtime/stateMachine.js` & `server/src/models/schemas.js`**: Added the `blocked` task state (with `BLOCKED -> QUEUED` retry transition) and `searchTelemetry` persistence on `Task`.
-- **`server/src/tools/builtinTools.js`**: Replaced `runSearchAdapter` with `executeWebSearch` in `web_search` and `web_research`. Zero-result searches now throw structured errors instead of succeeding. Enforced verified citation filtering in `generate_report` so fabricated/unverified URLs are stripped and genuine retrieved `sourceReferences` are cited.
-- **`server/src/runtime/orchestrator.js`**:
-  - Added `evaluateResearchCompletion()` and `buildSearchTelemetry()`.
-  - Tasks that attempt web search and retrieve `0` usable sources across all providers are forced into `blocked` (never `completed`, never `100%`, never `"I have completed your request."`) with full diagnostics and remediation guidance.
-  - Chat mode (`executeChatTurn`) applies the same research completion guard and removes the blind `"I have completed your request."` fallback.
-  - Added a 3-strike consecutive search failure circuit breaker to prevent unproductive search loops.
-  - Emits granular execution timeline events: `search_started`, `provider_selected`, `search_completed`, `results_retrieved`, `search_failed`, `fallback_selected`, `page_extraction_started`, `page_extraction_completed`, `research_analysis_started`, and `report_generated`.
-  - Appends clear `Research Notes & Limitations` disclosures when fallback providers or partial page extraction occurred.
-- **`server/src/ai/prompts.js`**: Updated system prompts with strict anti-hallucination, anti-looping, and research-honesty rules.
-
-### Frontend Transparency & UI (`client/src/`)
-- **`StatusBadge.jsx`**: Added distinct amber `Blocked` status styling.
-- **`TasksPage.jsx`**: Added `Blocked` status filter tab and enabled Retry on `blocked` tasks.
-- **`TaskDetailPage.jsx`**:
-  - Added amber **Research Task Blocked** banner with failure summary and Retry CTA.
-  - Added **Research Notes & Fallback Disclosure** banner when partial limitations exist.
-  - Added **Web Search & Provider Telemetry** card showing selected provider(s), query execution counts, verified source counts, fallback status, and per-provider failure details.
-  - Enhanced **Verified Source References** with validated `http:`/`https:` clickable links, snippets, domains, providers, and dates.
-  - Enhanced **Execution Timeline** with distinct icons for all search, fallback, extraction, analysis, and report events.
+- **Frontend (`client/src/`)**: 16 production workspace views in React 19, Vite 8, and Tailwind CSS 4 with SSE chat streaming, Socket.IO real-time updates, bot creation wizard (including image generation & tool policies), research telemetry diagnostics, report exports, file manager, memory browser, schedules, integrations, approvals, and settings.
+- **Backend (`server/src/`)**: 16 Express v5 route groups under `/api/v1/*`, 15 unified repository collections (MongoDB/Mongoose + zero-config single-node `LocalStore`), 12-state task FSM, shared orchestrator + multi-agent coordinator, BullMQ/Redis queues with automatic embedded worker fallback, and 15 built-in policy-gated tools.
+- **AI, Image & Search Providers**:
+  - **4 Text AI Providers**: Gemini, Groq (default `openai/gpt-oss-20b`), OpenAI, Anthropic — with model-compatibility fallback guards.
+  - **3 Dedicated Image Providers**: OpenAI Images, Gemini Images, Stability AI.
+  - **6 Web Search Providers**: Tavily, Brave Search, Exa, Serper, SearXNG (self-hosted), and DuckDuckGo HTML fallback — with exponential backoff + jitter, canonical URL deduplication, per-run query cache, strict verified citations, and honest `blocked` state transitions when 0 sources are retrieved.
+- **Security & Open-Source Packaging**: Strict CORS + Socket.IO origin allowlisting, JWT + `HttpOnly` refresh cookies with `tokenVersion` revocation on logout/password change, double-submit CSRF, Zod validation, regex escaping, cross-tenant ownership checks, SSRF-protected `safeFetch`, AES-256-GCM integration token encryption, 0 dependency vulnerabilities (`bun audit`), multi-stage Dockerfiles, Nginx SPA fallback, `.gitignore`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, and GitHub templates.
 
 ---
 
-## 3. Verification & Automated Test Results
+## 2. Verification Baseline
 
-- **Full Test Suite (`NODE_ENV=test node --test server/tests/*.test.js`)**: **25 / 25 passing (0 failed)**
-  - `server/tests/unit.test.js`: 7 / 7 passing
-  - `server/tests/api.integration.test.js`: 4 / 4 passing
-  - `server/tests/mvp.acceptance.test.js`: 4 / 4 passing
-  - `server/tests/search.research.test.js`: **10 / 10 passing** covering:
-    1. Successful search with normalized results across Tavily, Brave, Exa, SearXNG, and DuckDuckGo HTML
-    2. Search returning zero results (treated as `EMPTY_RESULTS` failure)
-    3. Provider timeout with bounded retry + backoff
-    4. HTTP 403 (immediate fallback) and HTTP 429 (retry + backoff then fallback)
-    5. Invalid search response (malformed JSON / invalid schema -> fallback)
-    6. Fallback provider succeeding (`Tavily` -> `Brave Search`)
-    7. All providers failing (aggregated diagnostic error across all attempts)
-    8. Duplicate result removal (canonical URL deduplication, invalid URL rejection, per-run query caching)
-    9. Research task & chat refusing false completion (transitions to `blocked`, rejects `"I have completed your request."`, supports retry recovery)
-    10. Genuine citations in generated reports (strips fabricated URLs, cites verified retrieved URLs, emits all 10 execution events, discloses partial limitations)
-- **Production Build & Lint**: `compile_applet` and `lint_applet` (`vite build`) succeeded with zero errors.
-- **Live Browser Verification (Headless Chromium)**: Verified `/login`, account registration, `/tasks` (with `Blocked` filter), and `/tasks/:id` (with Blocked banner, Web Search & Provider Telemetry panel, Verified Source References, and Execution Timeline) with **0 console errors and 0 warnings**.
+| Check | Result | Scope Notes |
+|---|---|---|
+| `npm test` (`server/tests/*.test.js`) | **31 / 31 passing** | Covers `unit` (7), `api.integration` (4), `mvp.acceptance` (4), `search.research` (10), and `security.audit` (6) using deterministic test providers. |
+| `bun audit` | **0 vulnerabilities** | 387 packages checked (`ws >= 8.23.0` override applied). |
+| `npm run build` | **Passing** | Clean Vite 8 production build (`client/dist/`). |
+| Live Browser Smoke Check | **Passing** | Verified `/login`, account registration, dashboard, models, and tasks on `http://localhost:3000` in headless Chromium with 0 console errors. |
 
 ---
 
-## 4. Remaining Limitations & Operational Notes
+## 3. Known Limitations & Post-v1.0 Roadmap
 
-1. **Production Search API Key Required for Live Web Research:** DuckDuckGo is intentionally treated as an optional best-effort provider because datacenter/serverless IPs (such as Vercel or cloud hosts) frequently receive HTTP `202`/CAPTCHA bot challenges. For reliable live research in production, configure at least one primary search provider key in server environment variables (`TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY`, `EXA_API_KEY`, `SERPER_API_KEY`, or a self-hosted `SEARXNG_BASE_URL`).
-2. **Self-Hosted SearXNG & SSRF Protection:** Outbound HTTP requests via `safeFetch` enforce SSRF protections that block private/loopback IP ranges (`127.0.0.1`, `10.0.0.0/8`, `192.168.0.0/16`, etc.). If deploying a self-hosted SearXNG instance, expose it behind a public HTTPS hostname with appropriate authentication/rate limiting rather than a private loopback address.
-3. **Paywalled / Bot-Protected Source Pages:** Some publishers return HTTP `403` during `web_research` full-page extraction. In those cases, GreatBot falls back to the verified search-provider snippet and explicitly discloses the partial extraction limitation in `searchTelemetry.limitationNote` and the task output.
+These items are intentionally tracked for post-`v1.0.0` iterations and are transparently disclosed in [`docs/FEATURE_VERIFICATION.md`](./FEATURE_VERIFICATION.md) and [`docs/SECURITY_AUDIT.md`](./SECURITY_AUDIT.md):
+
+1. **Google Calendar & Google Drive Tool Adapters (Partial)**  
+   OAuth connection flows (`integrationService.js`, `IntegrationsPage.jsx`) and policy definitions (`calendar_list`, `calendar_create_event`, `drive_search` in `permissions.js`) are in place, while executable tool handlers in `builtinTools.js` currently cover Gmail and GitHub. Calendar and Drive tool handlers are planned for `v1.1.0`.
+2. **Multi-Instance OAuth State & Webhook Replay Protection**  
+   OAuth CSRF `state` is currently stored in an in-memory `Map()` (ideal for single-node deployments; move to Redis/MongoDB for horizontal scaling). Webhook HMAC verification should add a signed timestamp window (`X-Webhook-Timestamp`) in `v1.1.0`.
+3. **Interactive Headless Browser Automation**  
+   `browser_navigate` uses SSRF-safe HTTP fetching and HTML extraction rather than a live Chromium engine, so JavaScript-rendered SPAs cannot be interactively clicked yet.
+4. **Vector Database Scaling**  
+   Memory semantic recall currently computes cosine similarity in-app over user/agent memories; native MongoDB Atlas `$vectorSearch` indexing is planned for very large memory stores.
+5. **Production Search & Persistence Notes**  
+   - Local disk mode (`.greatbot-data/store.json`) is strictly for local development or single-node self-hosting; production or serverless deployments must configure `MONGODB_URI` (and `REDIS_URL` for multi-worker BullMQ queues).
+   - For reliable production web research, configure at least one API-backed search provider (`TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY`, `EXA_API_KEY`, `SERPER_API_KEY`, or a public HTTPS `SEARXNG_BASE_URL`), as DuckDuckGo HTML is best-effort and frequently rate-limits datacenter IPs.
