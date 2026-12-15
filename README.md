@@ -4,7 +4,7 @@
 
 # GreatBot
 
-**A self-hosted workspace for AI agents that remember, coordinate, and keep working in the background—with you in control.**
+**Your Self-Hosted, Always-On AI Agent Platform**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933?logo=node.js&logoColor=white)](./docs/INSTALLATION.md)
@@ -25,6 +25,36 @@ GreatBot turns an agent prompt into persistent work. Create specialized agents, 
 - **Puts safety in code:** per-tool allow, approval, or deny policies; SSRF defenses; encrypted integration credentials.
 - **Creates deliverables:** downloadable Markdown, PDF, DOCX, HTML, CSV, and JSON reports, plus dedicated image generation.
 - **Fits your stack:** Gemini, Groq, OpenAI, and Anthropic for text; local disk and an in-process worker for zero-infrastructure development; MongoDB and Redis/BullMQ for scale.
+
+## Multi  Provider AI Integration
+
+Choose models according to your requirements rather than locking the platform to one provider.
+
+**Text and tool-calling providers:**
+
+- Google Gemini
+- Groq
+- OpenAI
+- Anthropic Claude
+
+**Image-generation providers:**
+
+- OpenAI Images
+- Gemini Images
+- Stability AI
+
+## Stack
+
+<p>
+  <img src="https://www.readmecodegen.com/api/social-icon?name=mongodb&size=96" width="55" alt="MongoDB" />
+  &nbsp;&nbsp;
+  <img src="https://www.readmecodegen.com/api/social-icon?name=express&size=96&color=%23ffffff" width="55" alt="Express" />
+  &nbsp;&nbsp;
+  <img src="https://www.readmecodegen.com/api/social-icon?name=react&size=96" width="55" alt="React" />
+  &nbsp;&nbsp;
+  <img src="https://www.readmecodegen.com/api/social-icon?name=nodejs&size=96" width="55" alt="Node.js" />
+</p>
+
 
 ## Quick start
 
