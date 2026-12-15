@@ -32,6 +32,7 @@ const FILTERS = [
     { key: "waiting_approval", label: "Needs Approval" },
     { key: "paused", label: "Paused" },
     { key: "completed", label: "Completed" },
+    { key: "blocked", label: "Blocked" },
     { key: "failed", label: "Failed" },
 ];
 
@@ -279,7 +280,7 @@ export function TasksPage() {
                             <PlayCircle className="size-3.5" />
                         </button>
                     )}
-                    {["failed", "cancelled"].includes(row.status) && (
+                    {["blocked", "failed", "cancelled"].includes(row.status) && (
                         <button onClick={(e) => runAction(e, row, "retry", "Task restarted")} title="Retry task" className="p-1.5 text-zinc-400 hover:text-zinc-100 rounded-full hover:bg-zinc-800 transition cursor-pointer">
                             <RotateCcw className="size-3.5" />
                         </button>

@@ -21,10 +21,119 @@ import {
 } from "../modules/memory/memoryService.js";
 import { readUserFileContent } from "../modules/files/fileService.js";
 import { emitToUser } from "../sockets/socketServer.js";
+import { canonicalizeUrlForDedup, validateResultUrl } from "../tools/search/types.js";
 import { sha256 } from "../utils/crypto.js";
 import { truncateText } from "../utils/files.js";
 
 const runningAbortControllers = new Map();
+
+export function buildSearchTelemetry({ searchRuns = [], sourceReferences = [], limitations = [] }) {
+    const runs = Array.isArray(searchRuns) ? searchRuns : [];
+    const verifiedSources = (Array.isArray(sourceReferences) ? sourceReferences : []).filter((s) =>
+        Boolean(validateResultUrl(s?.url))
+    );
+    const successfulRuns = runs.filter((r) => r.ok && Number(r.resultCount || 0) > 0);
+    const failedRuns = runs.filter((r) => !r.ok || Number(r.resultCount || 0) === 0);
+
+    const selectedProviders = Array.from(
+        new Set(successfulRuns.map((r) => r.providerName || r.provider).filter(Boolean))
+    );
+    const providersTried = Array.from(
+        new Set(
+            runs.flatMap((r) => (Array.isArray(r.providersTried) && r.providersTried.length ? r.providersTried : [r.provider].filter(Boolean)))
+        )
+    );
+    const uniqueLimitations = Array.from(new Set((limitations || []).filter(Boolean)));
+    if (failedRuns.length > 0 && successfulRuns.length > 0) {
+        uniqueLimitations.push(
+            `${failedRuns.length} of ${runs.length} search quer${runs.length === 1 ? "y" : "ies"} failed or returned 0 results; findings are based on the ${successfulRuns.length} query run(s) that succeeded.`
+        );
+    }
+
+    return {
+        searchAttempted: runs.length > 0,
+        selectedProviders,
+        providersTried,
+        fallbackUsed: runs.some((r) => Boolean(r.fallbackUsed)),
+        totalQueries: runs.length,
+        successfulQueries: successfulRuns.length,
+        failedQueries: failedRuns.length,
+        sourcesRetrieved: verifiedSources.length,
+        limitationNote: uniqueLimitations.join(" "),
+        runs: runs.slice(-25),
+    };
+}
+
+export function evaluateResearchCompletion({
+    task,
+    searchRuns = [],
+    sourceReferences = [],
+    limitations = [],
+    finalMarkdown = "",
+}) {
+    const telemetry = buildSearchTelemetry({ searchRuns, sourceReferences, limitations });
+    const hasSearchFailureWithNoEvidence =
+        telemetry.searchAttempted && telemetry.successfulQueries === 0 && telemetry.sourcesRetrieved === 0;
+
+    if (hasSearchFailureWithNoEvidence) {
+        const failedSummaries = telemetry.runs
+            .filter((r) => !r.ok)
+            .map((r) => `- Query "${r.query}": ${r.error || "0 usable results returned"}`)
+            .join("\n");
+        const providersLabel = telemetry.providersTried.length
+            ? telemetry.providersTried.join(", ")
+            : "none configured";
+        const reason = `Research blocked: web search retrieved 0 usable sources across provider(s): ${providersLabel}. ${
+            telemetry.runs[telemetry.runs.length - 1]?.error || "Configure a supported search provider API key and retry."
+        }`;
+
+        const blockedMarkdown = [
+            `# Research Blocked — No Usable Web Sources Retrieved`,
+            ``,
+            `This research task for **"${task?.title || task?.objective || "Research Objective"}"** could not be completed because web search did not return any usable results.`,
+            ``,
+            `## Search Diagnostics`,
+            `- **Providers attempted:** ${providersLabel}`,
+            `- **Queries executed:** ${telemetry.totalQueries} (${telemetry.failedQueries} failed / 0 results)`,
+            `- **Verified sources retrieved:** 0`,
+            ``,
+            failedSummaries ? `### Failure Details\n${failedSummaries}` : "",
+            ``,
+            `## Next Steps`,
+            `Configure at least one reliable search provider in server environment variables (\`TAVILY_API_KEY\`, \`BRAVE_SEARCH_API_KEY\`, \`EXA_API_KEY\`, \`SERPER_API_KEY\`, or \`SEARXNG_BASE_URL\`) and retry this task.`,
+        ]
+            .filter((line) => line !== "")
+            .join("\n");
+
+        return {
+            allowed: false,
+            status: STATES.BLOCKED,
+            partial: false,
+            reason,
+            finalResult: blockedMarkdown,
+            telemetry,
+        };
+    }
+
+    const partial = Boolean(
+        telemetry.searchAttempted &&
+            (telemetry.failedQueries > 0 || telemetry.fallbackUsed || telemetry.limitationNote)
+    );
+
+    let output = String(finalMarkdown || "").trim();
+    if (partial && telemetry.limitationNote && !/limitation|fallback|partial/i.test(output)) {
+        output = `${output}\n\n---\n### Research Notes & Limitations\n${telemetry.limitationNote}`;
+    }
+
+    return {
+        allowed: true,
+        status: STATES.COMPLETED,
+        partial,
+        reason: "",
+        finalResult: output,
+        telemetry,
+    };
+}
 
 export function abortLocalTaskExecution(taskId, reason = "cancelled_by_user") {
     const controller = runningAbortControllers.get(String(taskId));
@@ -131,6 +240,12 @@ async function executeSingleTask(taskId) {
         const generatedFiles = Array.isArray(task.generatedFiles) ? [...task.generatedFiles] : [];
         const browserActivity = Array.isArray(task.browserActivity) ? [...task.browserActivity] : [];
         const sourceReferences = Array.isArray(task.sourceReferences) ? [...task.sourceReferences] : [];
+        const searchRuns = Array.isArray(task.searchTelemetry?.runs) ? [...task.searchTelemetry.runs] : [];
+        const limitations = [];
+        const queryCache = new Map();
+        let consecutiveSearchFailures = 0;
+        let researchAnalysisLogged = false;
+
         const executionPlan = Array.isArray(task.executionPlan) && task.executionPlan.length > 0
             ? [...task.executionPlan]
             : [
@@ -143,19 +258,48 @@ async function executeSingleTask(taskId) {
 
         const maxSteps = Math.min(env.maxTaskSteps, agent.modelConfig?.maxSteps || 10);
 
+        const recordUniqueSourceReference = (ref) => {
+            const validUrl = validateResultUrl(ref?.url);
+            if (!validUrl) return;
+            const canonical = canonicalizeUrlForDedup(validUrl);
+            if (!canonical) return;
+            const existingIdx = sourceReferences.findIndex(
+                (r) => canonicalizeUrlForDedup(r?.url) === canonical
+            );
+            const normalized = { ...ref, url: validUrl };
+            if (existingIdx === -1) {
+                sourceReferences.push(normalized);
+            } else {
+                sourceReferences[existingIdx] = { ...sourceReferences[existingIdx], ...normalized };
+            }
+        };
+
         const buildToolContext = () => ({
             userId: task.userId,
             agentId: agent._id,
             agentName: agent.name,
             taskId: task._id,
             signal: controller.signal,
+            queryCache,
             sourceReferences,
             recordGeneratedFile: (f) => generatedFiles.push(f),
             recordBrowserActivity: (a) => browserActivity.push(a),
-            recordSourceReference: (ref) => {
-                if (ref?.url && !sourceReferences.some((r) => r.url === ref.url)) {
-                    sourceReferences.push(ref);
+            recordSourceReference: recordUniqueSourceReference,
+            recordSearchRun: (run) => {
+                searchRuns.push(run);
+                if (run.ok && run.resultCount > 0) {
+                    consecutiveSearchFailures = 0;
+                } else {
+                    consecutiveSearchFailures += 1;
                 }
+            },
+            recordLimitation: (note) => {
+                if (note && !limitations.includes(note)) {
+                    limitations.push(note);
+                }
+            },
+            recordExecutionEvent: async (ev) => {
+                await appendTaskLog(task._id, task.userId, ev);
             },
         });
 
@@ -264,6 +408,15 @@ async function executeSingleTask(taskId) {
 
             await heartbeatTaskLease(task._id);
 
+            if (sourceReferences.length > 0 && !researchAnalysisLogged) {
+                researchAnalysisLogged = true;
+                await appendTaskLog(task._id, task.userId, {
+                    type: "research_analysis_started",
+                    sourcesCount: sourceReferences.length,
+                    message: `Research analysis started with ${sourceReferences.length} verified source${sourceReferences.length === 1 ? "" : "s"}.`,
+                });
+            }
+
             const completion = await generateCompletion({
                 userId: task.userId,
                 provider: agent.modelConfig?.provider || user.preferences?.defaultProvider || "auto",
@@ -274,7 +427,7 @@ async function executeSingleTask(taskId) {
             });
 
             if (!completion.toolCalls || completion.toolCalls.length === 0) {
-                finalMarkdown = completion.text || "Task completed.";
+                finalMarkdown = completion.text || "";
                 break;
             }
 
@@ -487,6 +640,10 @@ async function executeSingleTask(taskId) {
                 }
 
                 const stepProgress = Math.min(90, Math.round(25 + (currentStep / Math.max(1, maxSteps)) * 65));
+                const liveTelemetry = searchRuns.length > 0
+                    ? buildSearchTelemetry({ searchRuns, sourceReferences, limitations })
+                    : null;
+
                 await saveTaskCheckpoint(task._id, {
                     currentStep,
                     messages,
@@ -494,27 +651,115 @@ async function executeSingleTask(taskId) {
                 });
                 await repos.tasks.updateOne(
                     { _id: task._id },
-                    { $set: { currentStep, progress: stepProgress, generatedFiles, browserActivity, sourceReferences } }
+                    {
+                        $set: {
+                            currentStep,
+                            progress: stepProgress,
+                            generatedFiles,
+                            browserActivity,
+                            sourceReferences,
+                            ...(liveTelemetry ? { searchTelemetry: liveTelemetry } : {}),
+                        },
+                    }
                 );
+
+                // Circuit breaker: stop unproductive repeated failing search loops early
+                if (consecutiveSearchFailures >= 3 && sourceReferences.length === 0) {
+                    await appendTaskLog(task._id, task.userId, {
+                        type: "search_failed",
+                        message: "Stopped repeated search retries after 3 consecutive failed search attempts with 0 usable results.",
+                    });
+                    break;
+                }
+            }
+
+            if (consecutiveSearchFailures >= 3 && sourceReferences.length === 0) {
+                break;
             }
         }
 
-        if (!finalMarkdown) {
-            finalMarkdown = `Completed ${currentStep} execution steps for objective: ${task.objective}`;
-        }
+        const evaluation = evaluateResearchCompletion({
+            task,
+            searchRuns,
+            sourceReferences,
+            limitations,
+            finalMarkdown,
+        });
 
-        const completedPlan = executionPlan.map((p) => ({ ...p, status: "completed" }));
         const completedAt = new Date().toISOString();
         const durationMs = Math.max(1, Date.now() - startedAtMs);
+
+        if (!evaluation.allowed && evaluation.status === STATES.BLOCKED) {
+            const blockedPlan = executionPlan.map((p, idx) => ({
+                ...p,
+                status: idx === 0 ? "completed" : idx === 1 ? "failed" : "pending",
+            }));
+
+            task = await transitionTask(task, STATES.BLOCKED, {
+                executionPlan: blockedPlan,
+                currentStep,
+                progress: Math.min(90, Math.max(30, Number(task.progress || 30))),
+                finalResult: evaluation.finalResult,
+                error: evaluation.reason,
+                generatedFiles,
+                browserActivity,
+                sourceReferences,
+                searchTelemetry: evaluation.telemetry,
+                pendingApprovalId: null,
+                completedAt,
+                durationMs,
+            });
+
+            await appendTaskLog(task._id, task.userId, {
+                type: "blocked",
+                message: evaluation.reason,
+            });
+
+            await recordActivity({
+                userId: task.userId,
+                agentId: agent._id,
+                parentTaskId: task.parentTaskId || null,
+                taskId: task._id,
+                eventType: "task.blocked",
+                status: "blocked",
+                severity: "warning",
+                description: `Task "${task.title}" blocked: no usable web search results retrieved`,
+                metadata: {
+                    durationMs,
+                    providersTried: evaluation.telemetry.providersTried,
+                    failedQueries: evaluation.telemetry.failedQueries,
+                },
+            });
+
+            if (!task.parentTaskId && user.preferences?.notifyOnFailure !== false) {
+                await createNotification({
+                    userId: task.userId,
+                    title: `Research Blocked: ${task.title}`,
+                    message: evaluation.reason.slice(0, 220),
+                    category: "task",
+                    relatedTaskId: task._id,
+                    actionUrl: `/tasks/${task._id}`,
+                });
+            }
+
+            return task;
+        }
+
+        const resolvedMarkdown =
+            evaluation.finalResult ||
+            `Completed ${currentStep} execution step${currentStep === 1 ? "" : "s"} for objective: ${task.objective}`;
+
+        const completedPlan = executionPlan.map((p) => ({ ...p, status: "completed" }));
 
         task = await transitionTask(task, STATES.COMPLETED, {
             executionPlan: completedPlan,
             currentStep,
             progress: 100,
-            finalResult: finalMarkdown,
+            finalResult: resolvedMarkdown,
             generatedFiles,
             browserActivity,
             sourceReferences,
+            searchTelemetry: evaluation.telemetry.searchAttempted ? evaluation.telemetry : null,
             pendingApprovalId: null,
             completedAt,
             durationMs,
@@ -522,7 +767,9 @@ async function executeSingleTask(taskId) {
 
         await appendTaskLog(task._id, task.userId, {
             type: "completed",
-            message: `Task completed in ${Math.round(durationMs / 1000)}s.`,
+            message: evaluation.partial
+                ? `Task completed with partial research limitations in ${Math.round(durationMs / 1000)}s.`
+                : `Task completed in ${Math.round(durationMs / 1000)}s.`,
         });
 
         await recordActivity({
@@ -553,7 +800,7 @@ async function executeSingleTask(taskId) {
                 userId: task.userId,
                 agentId: agent._id,
                 category: "episodic",
-                content: `Completed task "${task.title}": ${finalMarkdown.slice(0, 260).replace(/\s+/g, " ")}`,
+                content: `Completed task "${task.title}": ${resolvedMarkdown.slice(0, 260).replace(/\s+/g, " ")}`,
                 importance: 0.6,
                 confidence: 0.9,
                 source: "task_execution",
@@ -699,6 +946,11 @@ export async function executeChatTurn({
     const toolCallLog = [];
     const generatedFiles = [];
     const sourceReferences = [];
+    const searchRuns = [];
+    const limitations = [];
+    const queryCache = new Map();
+    let consecutiveSearchFailures = 0;
+    let lastToolError = "";
     let tokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
     let finalText = "";
     let pendingApproval = null;
@@ -720,19 +972,6 @@ export async function executeChatTurn({
 
         if (!res.toolCalls || res.toolCalls.length === 0) {
             finalText = res.text || "";
-            if (onEvent && finalText) {
-                // Stream response in smooth chunks for real-time UX
-                const words = finalText.split(/(\s+)/);
-                let chunk = "";
-                for (const w of words) {
-                    chunk += w;
-                    if (chunk.length >= 24) {
-                        onEvent("chunk", { delta: chunk });
-                        chunk = "";
-                    }
-                }
-                if (chunk) onEvent("chunk", { delta: chunk });
-            }
             break;
         }
 
@@ -810,7 +1049,6 @@ export async function executeChatTurn({
 
                 toolCallLog.push({ toolName: tc.name, summary: `Awaiting approval (ID: ${approval._id})` });
                 finalText = `I have prepared **${tc.name}** and queued it for your approval before executing any external changes. Review and approve or reject it below.`;
-                onEvent?.("chunk", { delta: finalText });
                 break;
             }
 
@@ -824,12 +1062,27 @@ export async function executeChatTurn({
                         agentId: String(agent._id),
                         agentName: agent.name,
                         conversationId: String(conversation._id),
+                        queryCache,
                         sourceReferences,
                         recordGeneratedFile: (f) => generatedFiles.push(f),
                         recordSourceReference: (ref) => {
-                            if (ref?.url && !sourceReferences.some((r) => r.url === ref.url)) {
-                                sourceReferences.push(ref);
+                            const validUrl = validateResultUrl(ref?.url);
+                            if (!validUrl) return;
+                            const canonical = canonicalizeUrlForDedup(validUrl);
+                            if (!sourceReferences.some((r) => canonicalizeUrlForDedup(r?.url) === canonical)) {
+                                sourceReferences.push({ ...ref, url: validUrl });
                             }
+                        },
+                        recordSearchRun: (run) => {
+                            searchRuns.push(run);
+                            if (run.ok && run.resultCount > 0) consecutiveSearchFailures = 0;
+                            else consecutiveSearchFailures += 1;
+                        },
+                        recordLimitation: (note) => {
+                            if (note && !limitations.includes(note)) limitations.push(note);
+                        },
+                        recordExecutionEvent: (ev) => {
+                            onEvent?.("tool", { toolName: tc.name, status: ev.type, summary: ev.message });
                         },
                     },
                 });
@@ -837,13 +1090,46 @@ export async function executeChatTurn({
                 modelMessages.push({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: toolRes.output });
                 onEvent?.("tool", { toolName: tc.name, status: "completed", summary: toolRes.summary });
             } catch (toolErr) {
+                lastToolError = toolErr.message;
                 toolCallLog.push({ toolName: tc.name, summary: `Error: ${toolErr.message}` });
                 modelMessages.push({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: `Error: ${toolErr.message}` });
                 onEvent?.("tool", { toolName: tc.name, status: "failed", summary: toolErr.message });
             }
         }
 
-        if (pendingApproval) break;
+        if (pendingApproval || (consecutiveSearchFailures >= 3 && sourceReferences.length === 0)) break;
+    }
+
+    const chatEvaluation = evaluateResearchCompletion({
+        task: { title: userText.slice(0, 120), objective: userText },
+        searchRuns,
+        sourceReferences,
+        limitations,
+        finalMarkdown: finalText,
+    });
+
+    let resolvedChatText = finalText;
+    if (!chatEvaluation.allowed) {
+        resolvedChatText = chatEvaluation.finalResult;
+    } else if (chatEvaluation.partial && chatEvaluation.finalResult) {
+        resolvedChatText = chatEvaluation.finalResult;
+    } else if (!resolvedChatText) {
+        resolvedChatText = lastToolError
+            ? `I could not complete your request because a required tool failed: ${lastToolError}`
+            : "I could not generate a complete response for this request. Please retry or provide more detail.";
+    }
+
+    if (onEvent && resolvedChatText) {
+        const words = resolvedChatText.split(/(\s+)/);
+        let chunk = "";
+        for (const w of words) {
+            chunk += w;
+            if (chunk.length >= 24) {
+                onEvent("chunk", { delta: chunk });
+                chunk = "";
+            }
+        }
+        if (chunk) onEvent("chunk", { delta: chunk });
     }
 
     const assistantMsg = await repos.messages.create({
@@ -851,7 +1137,7 @@ export async function executeChatTurn({
         userId: String(user._id),
         agentId: String(agent._id),
         role: "assistant",
-        content: finalText || "I have completed your request.",
+        content: resolvedChatText,
         toolCalls: toolCallLog,
         generatedFiles,
         approvalId: pendingApproval?._id || null,

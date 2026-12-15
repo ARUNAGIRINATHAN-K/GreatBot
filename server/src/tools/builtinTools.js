@@ -1,8 +1,9 @@
 import { z } from "zod";
-import { env } from "../config/env.js";
 import { toolRegistry } from "./registry.js";
 import { PERMISSION } from "./permissions.js";
 import { safeFetch } from "./ssrfGuard.js";
+import { executeWebSearch } from "./search/searchService.js";
+import { canonicalizeUrlForDedup, validateResultUrl } from "./search/types.js";
 import { wrapUntrustedContent } from "../ai/prompts.js";
 import {
     deleteUserFile,
@@ -14,6 +15,73 @@ import { createStructuredReport } from "../modules/reports/reportService.js";
 import { createOrDeduplicateMemory, retrieveRelevantMemories } from "../modules/memory/memoryService.js";
 import { getDecryptedIntegrationCredentials } from "../modules/integrations/integrationService.js";
 import { truncateText } from "../utils/files.js";
+
+let customTestPageFetcher = null;
+
+export function setTestPageFetcher(fetcher) {
+    customTestPageFetcher = typeof fetcher === "function" ? fetcher : null;
+}
+
+function getPageFetcher() {
+    return customTestPageFetcher || safeFetch;
+}
+
+function resolveGenuineReferences(requestedRefs = [], retrievedSources = []) {
+    const verifiedByCanonical = new Map();
+    for (const src of Array.isArray(retrievedSources) ? retrievedSources : []) {
+        const url = validateResultUrl(src?.url);
+        if (!url) continue;
+        const canonical = canonicalizeUrlForDedup(url);
+        if (canonical && !verifiedByCanonical.has(canonical)) {
+            verifiedByCanonical.set(canonical, {
+                title: src.title || src.source || url,
+                url,
+                source: src.source || "",
+                provider: src.provider || "",
+                publishedDate: src.publishedDate || null,
+                retrievedAt: src.retrievedAt || null,
+            });
+        }
+    }
+
+    const parsedRequested = [];
+    for (const ref of Array.isArray(requestedRefs) ? requestedRefs : []) {
+        const rawUrl = typeof ref === "string" ? ref : ref?.url || "";
+        const url = validateResultUrl(rawUrl);
+        if (!url) continue;
+        const canonical = canonicalizeUrlForDedup(url);
+        if (!canonical) continue;
+        const title = typeof ref === "string" ? url : ref?.title || url;
+        parsedRequested.push({ canonical, title, url });
+    }
+
+    // When web sources were retrieved during this run, strictly accept only verified retrieved URLs
+    // (rejecting any hallucinated/invented citations) and include retrieved sources if omitted.
+    if (verifiedByCanonical.size > 0) {
+        const chosen = new Map();
+        for (const req of parsedRequested) {
+            if (verifiedByCanonical.has(req.canonical)) {
+                const verified = verifiedByCanonical.get(req.canonical);
+                chosen.set(req.canonical, { ...verified, title: verified.title || req.title });
+            }
+        }
+        for (const [canonical, verified] of verifiedByCanonical.entries()) {
+            if (!chosen.has(canonical)) {
+                chosen.set(canonical, verified);
+            }
+        }
+        return Array.from(chosen.values());
+    }
+
+    // No web sources retrieved in context — keep only valid http/https URLs from requestedRefs
+    const deduped = new Map();
+    for (const req of parsedRequested) {
+        if (!deduped.has(req.canonical)) {
+            deduped.set(req.canonical, { title: req.title, url: req.url });
+        }
+    }
+    return Array.from(deduped.values());
+}
 
 function stripHtml(html) {
     return String(html || "")
@@ -48,113 +116,14 @@ function extractPublicLinks(html, baseUrl, maxLinks = 8) {
     return links;
 }
 
-async function runSearchAdapter(query, maxResults = 5) {
-    // 1. Optional Tavily adapter
-    if (env.tavilyApiKey) {
-        const res = await safeFetch("https://api.tavily.com/search", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                api_key: env.tavilyApiKey,
-                query,
-                max_results: maxResults,
-                include_answer: false,
-            }),
-            timeoutMs: 12_000,
-        });
-        const data = JSON.parse(res.text || "{}");
-        return {
-            provider: "tavily",
-            results: (data.results || []).slice(0, maxResults).map((r) => ({
-                title: r.title || query,
-                url: r.url || "",
-                snippet: r.content || "",
-            })),
-        };
-    }
-
-    // 2. Optional Brave Search adapter
-    if (env.braveSearchApiKey) {
-        const res = await safeFetch(
-            `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${maxResults}`,
-            {
-                headers: { "X-Subscription-Token": env.braveSearchApiKey, Accept: "application/json" },
-                timeoutMs: 12_000,
-            }
-        );
-        const data = JSON.parse(res.text || "{}");
-        return {
-            provider: "brave",
-            results: (data.web?.results || []).slice(0, maxResults).map((r) => ({
-                title: r.title || query,
-                url: r.url || "",
-                snippet: r.description || "",
-            })),
-        };
-    }
-
-    // 3. Optional Serper adapter
-    if (env.serperApiKey) {
-        const res = await safeFetch("https://google.serper.dev/search", {
-            method: "POST",
-            headers: { "X-API-KEY": env.serperApiKey, "Content-Type": "application/json" },
-            body: JSON.stringify({ q: query, num: maxResults }),
-            timeoutMs: 12_000,
-        });
-        const data = JSON.parse(res.text || "{}");
-        return {
-            provider: "serper",
-            results: (data.organic || []).slice(0, maxResults).map((r) => ({
-                title: r.title || query,
-                url: r.link || "",
-                snippet: r.snippet || "",
-            })),
-        };
-    }
-
-    // 4. Default DuckDuckGo Instant Answer adapter (no API key required)
-    const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
-    const res = await safeFetch(url, { timeoutMs: 12_000 });
-    let parsed = {};
-    try {
-        parsed = JSON.parse(res.text);
-    } catch {
-        parsed = {};
-    }
-
-    const results = [];
-    if (parsed.AbstractText) {
-        results.push({
-            title: parsed.Heading || query,
-            url: parsed.AbstractURL || "",
-            snippet: parsed.AbstractText,
-        });
-    }
-    for (const topic of parsed.RelatedTopics || []) {
-        if (results.length >= maxResults) break;
-        if (topic.Text && topic.FirstURL) {
-            results.push({ title: topic.Text.slice(0, 80), url: topic.FirstURL, snippet: topic.Text });
-        } else if (Array.isArray(topic.Topics)) {
-            for (const sub of topic.Topics) {
-                if (results.length >= maxResults) break;
-                if (sub.Text && sub.FirstURL) {
-                    results.push({ title: sub.Text.slice(0, 80), url: sub.FirstURL, snippet: sub.Text });
-                }
-            }
-        }
-    }
-
-    return { provider: "duckduckgo", results };
-}
-
 export function registerBuiltinTools() {
-    // 1. Provider-Independent Web Search
+    // 1. Modular Multi-Provider Web Search with Fallback
     toolRegistry.register({
         name: "web_search",
         category: "web",
         defaultPermission: PERMISSION.ALLOW,
-        timeoutMs: 18_000,
-        description: "Search the public web for up-to-date information and real source URLs.",
+        timeoutMs: 25_000,
+        description: "Search the public web via configured search providers with automatic fallback and verified source normalization.",
         inputSchema: z.object({
             query: z.string().min(2).max(300),
             maxResults: z.number().int().min(1).max(10).optional().default(5),
@@ -168,38 +137,79 @@ export function registerBuiltinTools() {
             required: ["query"],
         },
         async execute({ query, maxResults }, context) {
-            const { provider, results } = await runSearchAdapter(query, maxResults);
+            const outcome = await executeWebSearch(query, {
+                maxResults,
+                signal: context?.signal,
+                queryCache: context?.queryCache,
+                onEvent: (event) => context?.recordExecutionEvent?.(event),
+            });
 
-            for (const r of results) {
-                if (r.url) {
-                    context?.recordSourceReference?.({
-                        title: r.title,
-                        url: r.url,
-                        provider,
-                        retrievedAt: new Date().toISOString(),
-                    });
-                }
+            context?.recordSearchRun?.({
+                tool: "web_search",
+                query,
+                ok: outcome.ok,
+                provider: outcome.provider,
+                providerName: outcome.providerName,
+                fallbackUsed: outcome.fallbackUsed,
+                providersTried: outcome.providersTried,
+                attempts: outcome.attempts,
+                resultCount: outcome.results.length,
+                durationMs: outcome.durationMs,
+                cached: outcome.cached,
+                partialLimitations: outcome.partialLimitations || null,
+                error: outcome.error?.message || null,
+                timestamp: new Date().toISOString(),
+            });
+
+            if (outcome.partialLimitations) {
+                context?.recordLimitation?.(outcome.partialLimitations);
             }
 
-            const summary = results.length
-                ? results.map((r, i) => `${i + 1}. ${r.title} (${r.url})\n   ${r.snippet}`).join("\n")
-                : `No search snippets returned via ${provider} for "${query}".`;
+            if (!outcome.ok || outcome.results.length === 0) {
+                throw outcome.error || new Error(`Web search returned 0 usable results for "${query}".`);
+            }
+
+            for (const r of outcome.results) {
+                context?.recordSourceReference?.({
+                    title: r.title,
+                    url: r.url,
+                    snippet: r.snippet,
+                    source: r.source,
+                    publishedDate: r.publishedDate,
+                    retrievedAt: r.retrievedAt,
+                    provider: r.provider,
+                });
+            }
+
+            const formatted = outcome.results
+                .map(
+                    (r, i) =>
+                        `${i + 1}. ${r.title}\n   URL: ${r.url}\n   Source: ${r.source}${
+                            r.publishedDate ? ` | Published: ${r.publishedDate}` : ""
+                        }\n   Snippet: ${r.snippet || "(no snippet)"}`
+                )
+                .join("\n\n");
 
             return {
-                summary: `Found ${results.length} web results via ${provider} for "${query}"`,
-                output: wrapUntrustedContent(`web_search:${provider}`, summary),
-                data: results,
+                summary: `Found ${outcome.results.length} verified web result${outcome.results.length === 1 ? "" : "s"} via ${outcome.providerName || outcome.provider}${outcome.fallbackUsed ? " (fallback)" : ""} for "${query}"`,
+                output: wrapUntrustedContent(`web_search:${outcome.provider}`, formatted),
+                data: outcome.results,
+                meta: {
+                    provider: outcome.provider,
+                    fallbackUsed: outcome.fallbackUsed,
+                    providersTried: outcome.providersTried,
+                },
             };
         },
     });
 
-    // 2. Multi-Source Web Research & Comparison
+    // 2. Multi-Source Web Research & Page Extraction
     toolRegistry.register({
         name: "web_research",
         category: "web",
         defaultPermission: PERMISSION.ALLOW,
-        timeoutMs: 25_000,
-        description: "Search the web and extract text from top public source URLs for multi-source comparison and citations.",
+        timeoutMs: 35_000,
+        description: "Search the web via configured providers and extract text from top public source URLs for multi-source synthesis and citations.",
         inputSchema: z.object({
             query: z.string().min(2).max(300),
             maxSources: z.number().int().min(1).max(4).optional().default(2),
@@ -213,40 +223,159 @@ export function registerBuiltinTools() {
             required: ["query"],
         },
         async execute({ query, maxSources }, context) {
-            const { provider, results } = await runSearchAdapter(query, Math.max(maxSources, 4));
+            const outcome = await executeWebSearch(query, {
+                maxResults: Math.max(maxSources, 4),
+                signal: context?.signal,
+                queryCache: context?.queryCache,
+                onEvent: (event) => context?.recordExecutionEvent?.(event),
+            });
+
+            context?.recordSearchRun?.({
+                tool: "web_research",
+                query,
+                ok: outcome.ok,
+                provider: outcome.provider,
+                providerName: outcome.providerName,
+                fallbackUsed: outcome.fallbackUsed,
+                providersTried: outcome.providersTried,
+                attempts: outcome.attempts,
+                resultCount: outcome.results.length,
+                durationMs: outcome.durationMs,
+                cached: outcome.cached,
+                partialLimitations: outcome.partialLimitations || null,
+                error: outcome.error?.message || null,
+                timestamp: new Date().toISOString(),
+            });
+
+            if (outcome.partialLimitations) {
+                context?.recordLimitation?.(outcome.partialLimitations);
+            }
+
+            if (!outcome.ok || outcome.results.length === 0) {
+                throw outcome.error || new Error(`Web research could not retrieve any usable search results for "${query}".`);
+            }
+
+            const fetcher = getPageFetcher();
             const inspected = [];
-            for (const r of results.slice(0, maxSources)) {
+            const extractionFailures = [];
+
+            for (const r of outcome.results.slice(0, maxSources)) {
                 if (!r.url) continue;
+                await context?.recordExecutionEvent?.({
+                    type: "page_extraction_started",
+                    url: r.url,
+                    title: r.title,
+                    provider: outcome.provider,
+                    message: `Page extraction started: ${r.url}`,
+                });
+
                 try {
-                    const page = await safeFetch(r.url, { timeoutMs: 10_000 });
-                    const titleMatch = page.text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-                    const title = titleMatch ? stripHtml(titleMatch[1]) : r.title;
-                    const excerpt = truncateText(stripHtml(page.text), 1500);
-                    inspected.push({ title, url: page.url, excerpt, status: page.status });
+                    const page = await fetcher(r.url, { timeoutMs: 10_000, signal: context?.signal });
+                    if (page.status >= 400) {
+                        throw new Error(`HTTP ${page.status}`);
+                    }
+                    const titleMatch = String(page.text || "").match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+                    const title = titleMatch ? stripHtml(titleMatch[1]) || r.title : r.title;
+                    const excerpt = truncateText(stripHtml(page.text), 1500) || r.snippet;
+                    const finalUrl = validateResultUrl(page.url) || r.url;
+
+                    inspected.push({
+                        title,
+                        url: finalUrl,
+                        excerpt,
+                        snippet: r.snippet,
+                        source: r.source,
+                        publishedDate: r.publishedDate,
+                        provider: outcome.provider,
+                        status: page.status,
+                        extracted: true,
+                    });
+
                     context?.recordBrowserActivity?.({
-                        action: `Researched ${title}`,
-                        url: page.url,
+                        action: `Extracted ${title}`,
+                        url: finalUrl,
                         status: page.status,
                         timestamp: new Date().toISOString(),
                     });
                     context?.recordSourceReference?.({
                         title,
-                        url: page.url,
-                        provider,
-                        retrievedAt: new Date().toISOString(),
+                        url: finalUrl,
+                        snippet: r.snippet || excerpt.slice(0, 280),
+                        source: r.source,
+                        publishedDate: r.publishedDate,
+                        provider: outcome.provider,
+                        retrievedAt: r.retrievedAt || new Date().toISOString(),
+                        extracted: true,
                     });
-                } catch {
-                    inspected.push({ title: r.title, url: r.url, excerpt: r.snippet, status: 0 });
+
+                    await context?.recordExecutionEvent?.({
+                        type: "page_extraction_completed",
+                        url: finalUrl,
+                        title,
+                        status: page.status,
+                        chars: excerpt.length,
+                        message: `Page extraction completed: ${title} (${excerpt.length} chars)`,
+                    });
+                } catch (extractErr) {
+                    extractionFailures.push(`${r.url} (${extractErr.message})`);
+                    await context?.recordExecutionEvent?.({
+                        type: "page_extraction_completed",
+                        url: r.url,
+                        title: r.title,
+                        status: 0,
+                        error: extractErr.message,
+                        message: `Page extraction failed for ${r.url} (${extractErr.message}); using verified search snippet.`,
+                    });
+                    if (r.snippet) {
+                        inspected.push({
+                            title: r.title,
+                            url: r.url,
+                            excerpt: r.snippet,
+                            snippet: r.snippet,
+                            source: r.source,
+                            publishedDate: r.publishedDate,
+                            provider: outcome.provider,
+                            status: 0,
+                            extracted: false,
+                        });
+                        context?.recordSourceReference?.({
+                            title: r.title,
+                            url: r.url,
+                            snippet: r.snippet,
+                            source: r.source,
+                            publishedDate: r.publishedDate,
+                            provider: outcome.provider,
+                            retrievedAt: r.retrievedAt || new Date().toISOString(),
+                            extracted: false,
+                        });
+                    }
                 }
             }
 
-            const formatted = inspected.length
-                ? inspected.map((s, i) => `Source ${i + 1}: ${s.title}\nURL: ${s.url}\nExcerpt: ${s.excerpt}`).join("\n\n")
-                : `No extractable web sources found for "${query}".`;
+            if (extractionFailures.length > 0) {
+                context?.recordLimitation?.(
+                    `Full page extraction failed for ${extractionFailures.length} source(s): ${extractionFailures.join(", ")}. Used verified search snippets where available.`
+                );
+            }
+
+            if (inspected.length === 0) {
+                throw new Error(
+                    `Search found results via ${outcome.providerName || outcome.provider} for "${query}", but none could be extracted or verified.`
+                );
+            }
+
+            const formatted = inspected
+                .map(
+                    (s, i) =>
+                        `Source ${i + 1}: ${s.title}\nURL: ${s.url}\nProvider: ${s.provider}${
+                            s.publishedDate ? `\nPublished: ${s.publishedDate}` : ""
+                        }\nExtraction: ${s.extracted ? "Full page extracted" : "Search snippet only"}\nExcerpt: ${s.excerpt}`
+                )
+                .join("\n\n");
 
             return {
-                summary: `Researched ${inspected.length} public sources for "${query}"`,
-                output: wrapUntrustedContent("web_research", formatted),
+                summary: `Researched ${inspected.length} verified source${inspected.length === 1 ? "" : "s"} via ${outcome.providerName || outcome.provider} for "${query}"`,
+                output: wrapUntrustedContent(`web_research:${outcome.provider}`, formatted),
                 data: inspected,
             };
         },
@@ -403,6 +532,7 @@ export function registerBuiltinTools() {
         async execute(args, context) {
             const fmt = String(args.format || "md").replace(/^\.+/, "").toLowerCase();
             const isStructuredFormat = ["md", "pdf", "docx", "csv", "json", "html"].includes(fmt);
+            const verifiedReferences = resolveGenuineReferences(args.references, context?.sourceReferences || []);
 
             if (isStructuredFormat && (args.title || args.executiveSummary || args.sections?.length || ["pdf", "docx", "html"].includes(fmt))) {
                 const reportTitle = args.title || (args.filename ? args.filename.replace(/\.[^.]+$/, "") : "Generated Report");
@@ -417,10 +547,14 @@ export function registerBuiltinTools() {
                     sections: args.sections,
                     tables: args.tables,
                     findings: args.findings,
-                    references: args.references?.length ? args.references : context.sourceReferences || [],
+                    references: verifiedReferences,
                     conclusions: args.conclusions,
                     rawContent: args.content,
-                    generationMetadata: { agentName: context.agentName || "", source: "agent_tool" },
+                    generationMetadata: {
+                        agentName: context.agentName || "",
+                        source: "agent_tool",
+                        verifiedCitationsCount: verifiedReferences.length,
+                    },
                 });
                 const fileRef = {
                     fileId: String(file._id),
@@ -431,9 +565,18 @@ export function registerBuiltinTools() {
                     downloadUrl: `/api/v1/files/${file._id}/download`,
                 };
                 context?.recordGeneratedFile?.(fileRef);
+                await context?.recordExecutionEvent?.({
+                    type: "report_generated",
+                    reportId: String(report._id),
+                    fileId: String(file._id),
+                    format: file.format,
+                    title: report.title,
+                    citationsCount: verifiedReferences.length,
+                    message: `Report generated: "${report.title}" (${file.format.toUpperCase()}, ${verifiedReferences.length} verified citation${verifiedReferences.length === 1 ? "" : "s"})`,
+                });
                 return {
-                    summary: `Generated ${file.format.toUpperCase()} report "${report.title}" (${file.size} bytes)`,
-                    output: `Report saved: ${file.originalName} (Report ID: ${report._id}, File ID: ${file._id})`,
+                    summary: `Generated ${file.format.toUpperCase()} report "${report.title}" (${file.size} bytes, ${verifiedReferences.length} verified source${verifiedReferences.length === 1 ? "" : "s"})`,
+                    output: `Report saved: ${file.originalName} (Report ID: ${report._id}, File ID: ${file._id}, Verified Citations: ${verifiedReferences.length})`,
                     file: fileRef,
                 };
             }
@@ -456,6 +599,14 @@ export function registerBuiltinTools() {
                 downloadUrl: `/api/v1/files/${saved._id}/download`,
             };
             context?.recordGeneratedFile?.(fileRef);
+            await context?.recordExecutionEvent?.({
+                type: "report_generated",
+                fileId: String(saved._id),
+                format: saved.format,
+                title: saved.originalName,
+                citationsCount: verifiedReferences.length,
+                message: `Report generated: ${saved.originalName} (${saved.format.toUpperCase()})`,
+            });
             return {
                 summary: `Generated file ${saved.originalName} (${saved.size} bytes)`,
                 output: `File saved successfully: ${saved.originalName} (ID: ${saved._id})`,

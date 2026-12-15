@@ -27,6 +27,7 @@ const STATUS_MAP = {
     connected: { label: "Connected", classes: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20", Icon: CheckIcon },
     disconnected: { label: "Disconnected", classes: "bg-zinc-800 text-zinc-400 border-zinc-700", Icon: Clock },
     needs_configuration: { label: "Config Needed", classes: "bg-amber-500/10 text-amber-300 border-amber-500/25", Icon: ShieldAlert },
+    blocked: { label: "Blocked", classes: "bg-amber-500/15 text-amber-300 border-amber-500/35", Icon: ShieldAlert },
     failed: { label: "Failed", classes: "bg-rose-500/10 text-rose-400 border-rose-500/20", Icon: XCircle },
     rejected: { label: "Rejected", classes: "bg-rose-500/10 text-rose-400 border-rose-500/20", Icon: XCircle },
     error: { label: "Error", classes: "bg-rose-500/10 text-rose-400 border-rose-500/20", Icon: XCircle },

@@ -384,6 +384,8 @@ router.post("/:id/retry", async (req, res, next) => {
                 $set: {
                     status: STATES.QUEUED,
                     error: "",
+                    finalResult: "",
+                    searchTelemetry: null,
                     pendingApprovalId: null,
                     completedAt: null,
                 },

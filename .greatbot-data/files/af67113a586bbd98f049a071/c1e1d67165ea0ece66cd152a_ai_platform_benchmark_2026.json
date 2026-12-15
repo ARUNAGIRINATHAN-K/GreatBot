@@ -1,0 +1,53 @@
+{
+  "title": "AI Platform Benchmark <2026>",
+  "format": "json",
+  "executiveSummary": "Autonomous workflows reduced manual triage by 62%.",
+  "sections": [
+    {
+      "heading": "Architecture Overview",
+      "content": "Shared runtime with bounded multi-agent DAG."
+    }
+  ],
+  "tables": [
+    {
+      "title": "Latency Benchmarks",
+      "headers": [
+        "Engine",
+        "P95 ms",
+        "Status"
+      ],
+      "rows": [
+        [
+          "GreatBot Worker",
+          142,
+          "Pass"
+        ],
+        [
+          "Legacy Script",
+          980,
+          "Slow"
+        ]
+      ]
+    }
+  ],
+  "findings": [
+    "Subtask checkpointing prevented lost work across worker restarts."
+  ],
+  "references": [
+    {
+      "title": "Official Spec",
+      "url": "https://example.com/spec"
+    },
+    {
+      "title": "Unsafe Link",
+      "url": "javascript:alert(1)"
+    }
+  ],
+  "conclusions": "Ready for broad rollout.",
+  "generationMetadata": {
+    "generatedAt": "2026-12-11T10:25:42.748Z",
+    "format": "json",
+    "agentName": "",
+    "source": "manual_or_api"
+  }
+}

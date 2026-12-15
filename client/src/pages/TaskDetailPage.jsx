@@ -20,6 +20,10 @@ import {
     Users,
     ArrowRightLeft,
     ExternalLink,
+    Search,
+    AlertTriangle,
+    Sparkles,
+    RefreshCw,
 } from "lucide-react";
 import toast from "react-hot-toast";
 import { AppLayout } from "../components/layout/AppLayout.jsx";
@@ -33,6 +37,15 @@ import { Markdown } from "../components/ui/Markdown.jsx";
 import { BotAvatar, formatBytes, formatDate, formatDuration } from "../utils/botIcons.jsx";
 import { api, downloadAuthenticatedFile } from "../services/api.js";
 import { useSocket } from "../context/SocketContext.jsx";
+
+function safeExternalUrl(raw) {
+    try {
+        const parsed = new URL(String(raw || ""));
+        return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : "";
+    } catch {
+        return "";
+    }
+}
 
 export function TaskDetailPage() {
     const { id } = useParams();
@@ -186,7 +199,7 @@ export function TaskDetailPage() {
                             Resume
                         </Button>
                     )}
-                    {["failed", "cancelled"].includes(task.status) && (
+                    {["blocked", "failed", "cancelled"].includes(task.status) && (
                         <Button size="sm" onClick={() => handleTaskAction("retry", "Task restarted")} loading={acting}>
                             <RotateCcw className="size-3.5" />
                             Retry
@@ -211,7 +224,13 @@ export function TaskDetailPage() {
                     <div className="w-full h-2 rounded-full bg-zinc-800 overflow-hidden">
                         <div
                             className={`h-full transition-all duration-300 ${
-                                task.status === "failed" ? "bg-rose-500" : task.status === "completed" ? "bg-emerald-500" : "bg-blue-500"
+                                task.status === "failed"
+                                    ? "bg-rose-500"
+                                    : task.status === "blocked"
+                                    ? "bg-amber-500"
+                                    : task.status === "completed"
+                                    ? "bg-emerald-500"
+                                    : "bg-blue-500"
                             }`}
                             style={{ width: `${Math.max(4, progressPct)}%` }}
                         />
@@ -248,6 +267,34 @@ export function TaskDetailPage() {
                                 {JSON.stringify(pendingApproval.args, null, 2)}
                             </pre>
                         )}
+                    </div>
+                )}
+
+                {task.status === "blocked" && (
+                    <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                        <div className="flex items-start gap-3">
+                            <AlertTriangle className="size-5 text-amber-400 shrink-0 mt-0.5" />
+                            <div>
+                                <p className="text-xs font-semibold text-amber-200">Research Task Blocked — No Usable Sources Retrieved</p>
+                                <p className="text-xs text-amber-200/85 mt-1 leading-relaxed">
+                                    {task.error || "Web search returned zero usable results across all configured providers. Configure a search provider API key on the server and retry."}
+                                </p>
+                            </div>
+                        </div>
+                        <Button size="sm" variant="outline" onClick={() => handleTaskAction("retry", "Task restarted")} loading={acting} className="shrink-0">
+                            <RotateCcw className="size-3.5" />
+                            Retry Search
+                        </Button>
+                    </div>
+                )}
+
+                {task.status === "completed" && task.searchTelemetry?.limitationNote && (
+                    <div className="p-3.5 rounded-2xl bg-blue-500/10 border border-blue-500/25 flex items-start gap-3">
+                        <AlertTriangle className="size-4 text-blue-300 shrink-0 mt-0.5" />
+                        <div>
+                            <p className="text-xs font-semibold text-blue-200">Research Notes &amp; Fallback Disclosure</p>
+                            <p className="text-xs text-blue-200/80 mt-0.5 leading-relaxed">{task.searchTelemetry.limitationNote}</p>
+                        </div>
                     </div>
                 )}
 
@@ -304,9 +351,104 @@ export function TaskDetailPage() {
 
                         {task.finalResult && (
                             <Card>
-                                <CardHeader title="Completed Result" description="Delivered output from the autonomous agent." />
+                                <CardHeader
+                                    title={task.status === "blocked" ? "Research Diagnostics" : "Completed Result"}
+                                    description={
+                                        task.status === "blocked"
+                                            ? "Summary of why web research could not be completed."
+                                            : "Delivered output from the autonomous agent."
+                                    }
+                                />
                                 <div className="mt-4 p-4 rounded-xl overflow-hidden">
                                     <Markdown content={task.finalResult} />
+                                </div>
+                            </Card>
+                        )}
+
+                        {task.searchTelemetry?.runs?.length > 0 && (
+                            <Card>
+                                <CardHeader
+                                    title="Web Search & Provider Telemetry"
+                                    description="Selected search providers, executed queries, fallback transitions, and retrieval counts."
+                                />
+                                <div className="mt-4 space-y-4">
+                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                                        <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800">
+                                            <p className="text-[11px] text-zinc-500">Selected Provider(s)</p>
+                                            <p className="font-medium text-zinc-100 mt-0.5 truncate">
+                                                {task.searchTelemetry.selectedProviders?.length
+                                                    ? task.searchTelemetry.selectedProviders.join(", ")
+                                                    : "None succeeded"}
+                                            </p>
+                                        </div>
+                                        <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800">
+                                            <p className="text-[11px] text-zinc-500">Queries Executed</p>
+                                            <p className="font-medium text-zinc-100 mt-0.5">
+                                                {task.searchTelemetry.successfulQueries}/{task.searchTelemetry.totalQueries} succeeded
+                                            </p>
+                                        </div>
+                                        <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800">
+                                            <p className="text-[11px] text-zinc-500">Verified Sources</p>
+                                            <p className="font-medium text-zinc-100 mt-0.5">{task.searchTelemetry.sourcesRetrieved || 0}</p>
+                                        </div>
+                                        <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800">
+                                            <p className="text-[11px] text-zinc-500">Fallback Chain</p>
+                                            <p className="font-medium text-zinc-100 mt-0.5">
+                                                {task.searchTelemetry.fallbackUsed ? "Fallback triggered" : "Primary only"}
+                                            </p>
+                                        </div>
+                                    </div>
+
+                                    <div className="space-y-2">
+                                        {task.searchTelemetry.runs.map((run, idx) => {
+                                            const failedAttempts = (run.attempts || []).filter((a) => a.status === "failed");
+                                            return (
+                                                <div
+                                                    key={idx}
+                                                    className="p-3 rounded-xl bg-zinc-950/60 border border-zinc-800 text-xs space-y-1.5"
+                                                >
+                                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                                        <div className="flex items-center gap-2 min-w-0">
+                                                            <Search className="size-3.5 text-blue-400 shrink-0" />
+                                                            <span className="font-medium text-zinc-100 truncate">"{run.query}"</span>
+                                                        </div>
+                                                        <div className="flex items-center gap-2 shrink-0 text-[11px]">
+                                                            {run.providerName || run.provider ? (
+                                                                <span className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-200 border border-zinc-700">
+                                                                    {run.providerName || run.provider}
+                                                                    {run.fallbackUsed ? " (fallback)" : ""}
+                                                                </span>
+                                                            ) : null}
+                                                            <span
+                                                                className={`px-2 py-0.5 rounded-md border ${
+                                                                    run.ok
+                                                                        ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/25"
+                                                                        : "bg-rose-500/10 text-rose-300 border-rose-500/25"
+                                                                }`}
+                                                            >
+                                                                {run.ok ? `${run.resultCount} result${run.resultCount === 1 ? "" : "s"}` : "0 results / failed"}
+                                                            </span>
+                                                            {run.durationMs > 0 && <span className="text-zinc-500">{formatDuration(run.durationMs)}</span>}
+                                                        </div>
+                                                    </div>
+
+                                                    {failedAttempts.length > 0 && (
+                                                        <div className="pt-1 space-y-1">
+                                                            {failedAttempts.map((att, aIdx) => (
+                                                                <p key={aIdx} className="text-[11px] text-amber-300/90 flex items-start gap-1.5">
+                                                                    <AlertTriangle className="size-3 shrink-0 mt-0.5" />
+                                                                    <span>
+                                                                        {att.providerName || att.provider} attempt #{att.attempt} failed ({att.code}
+                                                                        {att.httpStatus ? ` ${att.httpStatus}` : ""}): {att.error}
+                                                                    </span>
+                                                                </p>
+                                                            ))}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
                                 </div>
                             </Card>
                         )}
@@ -338,23 +480,35 @@ export function TaskDetailPage() {
 
                         {task.sourceReferences?.length > 0 && (
                             <Card>
-                                <CardHeader title="Verified Source References" description="Public URLs retrieved during web research and browsing." />
+                                <CardHeader title="Verified Source References" description="Clickable public URLs retrieved during web research and browsing." />
                                 <div className="mt-4 space-y-2">
-                                    {task.sourceReferences.map((src, idx) => (
-                                        <a
-                                            key={idx}
-                                            href={src.url}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="p-2.5 rounded-xl bg-zinc-950/60 border border-zinc-800 hover:border-zinc-700 flex items-center justify-between gap-2 text-xs transition"
-                                        >
-                                            <div className="min-w-0">
-                                                <p className="font-medium text-zinc-100 truncate">{src.title || src.url}</p>
-                                                <p className="text-[11px] text-blue-300 truncate">{src.url}</p>
-                                            </div>
-                                            <ExternalLink className="size-3.5 text-zinc-400 shrink-0" />
-                                        </a>
-                                    ))}
+                                    {task.sourceReferences.map((src, idx) => {
+                                        const href = safeExternalUrl(src.url);
+                                        if (!href) return null;
+                                        return (
+                                            <a
+                                                key={idx}
+                                                href={href}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="p-3 rounded-xl bg-zinc-950/60 border border-zinc-800 hover:border-zinc-700 flex items-start justify-between gap-3 text-xs transition"
+                                            >
+                                                <div className="min-w-0 space-y-1">
+                                                    <p className="font-medium text-zinc-100 truncate">{src.title || href}</p>
+                                                    <p className="text-[11px] text-blue-300 truncate">{href}</p>
+                                                    {src.snippet && (
+                                                        <p className="text-[11px] text-zinc-400 line-clamp-2">{src.snippet}</p>
+                                                    )}
+                                                    <div className="flex flex-wrap items-center gap-2 text-[10px] text-zinc-500">
+                                                        {src.source && <span>{src.source}</span>}
+                                                        {src.provider && <span>· via {src.provider}</span>}
+                                                        {src.publishedDate && <span>· {src.publishedDate.slice(0, 10)}</span>}
+                                                    </div>
+                                                </div>
+                                                <ExternalLink className="size-3.5 text-zinc-400 shrink-0 mt-0.5" />
+                                            </a>
+                                        );
+                                    })}
                                 </div>
                             </Card>
                         )}
@@ -383,17 +537,27 @@ export function TaskDetailPage() {
                         )}
 
                         <Card>
-                            <CardHeader title="Execution Timeline" description="Real-time log of planning, tool calls, checkpoints, and outputs." />
+                            <CardHeader title="Execution Timeline" description="Real-time log of search events, provider fallbacks, page extractions, and outputs." />
                             <div className="mt-4 space-y-3">
                                 {(task.executionLogs || []).map((log, idx) => (
                                     <div key={idx} className="flex items-start gap-3 text-xs">
                                         <div className="mt-0.5 shrink-0">
-                                            {log.type === "completed" || log.type === "approval_granted" ? (
+                                            {["completed", "approval_granted", "search_completed", "results_retrieved"].includes(log.type) ? (
                                                 <CheckCircle2 className="size-4 text-emerald-400" />
-                                            ) : log.type === "failed" || log.type === "tool_error" ? (
+                                            ) : ["failed", "tool_error", "search_failed"].includes(log.type) ? (
                                                 <XCircle className="size-4 text-rose-400" />
-                                            ) : log.type === "approval_requested" ? (
-                                                <ShieldAlert className="size-4 text-amber-400" />
+                                            ) : ["blocked", "approval_requested"].includes(log.type) ? (
+                                                <AlertTriangle className="size-4 text-amber-400" />
+                                            ) : log.type === "fallback_selected" ? (
+                                                <RefreshCw className="size-4 text-amber-400" />
+                                            ) : ["search_started", "provider_selected"].includes(log.type) ? (
+                                                <Search className="size-4 text-blue-400" />
+                                            ) : ["page_extraction_started", "page_extraction_completed"].includes(log.type) ? (
+                                                <Globe className="size-4 text-cyan-400" />
+                                            ) : log.type === "research_analysis_started" ? (
+                                                <Sparkles className="size-4 text-indigo-400" />
+                                            ) : log.type === "report_generated" ? (
+                                                <FileText className="size-4 text-emerald-400" />
                                             ) : log.toolName ? (
                                                 <Wrench className="size-4 text-zinc-400" />
                                             ) : (

@@ -60,10 +60,20 @@ export const env = {
     stabilityApiKey: (process.env.STABILITY_API_KEY || "").trim(),
     stabilityImageModel: (process.env.STABILITY_IMAGE_MODEL || "stable-image-core").trim(),
 
-    // Optional Web Search Providers (server-side process.env only)
+    // Web Search Providers (server-side process.env only)
+    searchProvider: (process.env.SEARCH_PROVIDER || "auto").trim().toLowerCase(),
+    searchFallbackProviders: (process.env.SEARCH_FALLBACK_PROVIDERS || "tavily,brave,exa,serper,searxng,duckduckgo")
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
     tavilyApiKey: (process.env.TAVILY_API_KEY || "").trim(),
-    serperApiKey: (process.env.SERPER_API_KEY || "").trim(),
     braveSearchApiKey: (process.env.BRAVE_SEARCH_API_KEY || "").trim(),
+    exaApiKey: (process.env.EXA_API_KEY || "").trim(),
+    serperApiKey: (process.env.SERPER_API_KEY || "").trim(),
+    searxngBaseUrl: (process.env.SEARXNG_BASE_URL || "").trim().replace(/\/+$/, ""),
+    duckduckgoEnabled: (process.env.DUCKDUCKGO_ENABLED || "true").trim().toLowerCase() !== "false",
+    searchTimeoutMs: Number(process.env.SEARCH_TIMEOUT_MS || 12_000),
+    searchMaxRetries: Math.max(1, Math.min(4, Number(process.env.SEARCH_MAX_RETRIES || 2))),
 
     // OAuth Integrations (server-side process.env only)
     googleClientId: (process.env.GOOGLE_CLIENT_ID || "").trim(),

@@ -26,6 +26,30 @@
       },
       "createdAt": "2026-12-11T05:51:53.017Z",
       "updatedAt": "2026-12-11T05:51:53.017Z"
+    },
+    {
+      "_id": "61f2ce9bb48ee95497e3f27a",
+      "name": "Verify User",
+      "email": "verify_1796984952935@greatbot.test",
+      "passwordHash": "$2b$10$zs..tFt1kvKb0XXzGljytO7McdqZ07HpOLxe7V/CSZisyi65f.7pO",
+      "status": "active",
+      "preferences": {
+        "defaultProvider": "auto",
+        "defaultModel": "gemini-4-hydrogen",
+        "timezone": "UTC",
+        "autoExtractMemory": true,
+        "minMemoryImportance": 0.4,
+        "notifyOnCompletion": true,
+        "notifyOnApproval": true,
+        "notifyOnFailure": true,
+        "defaultToolPolicies": {}
+      },
+      "authMeta": {
+        "lastLoginAt": "2026-12-11T10:29:13.302Z",
+        "tokenVersion": 0
+      },
+      "createdAt": "2026-12-11T10:29:13.303Z",
+      "updatedAt": "2026-12-11T10:29:13.303Z"
     }
   ],
   "activityEvents": [
@@ -62,6 +86,21 @@
       },
       "createdAt": "2026-12-11T05:52:05.591Z",
       "updatedAt": "2026-12-11T05:52:05.591Z"
+    },
+    {
+      "_id": "7ac2183df165fe135ed1e389",
+      "userId": "61f2ce9bb48ee95497e3f27a",
+      "agentId": null,
+      "parentTaskId": null,
+      "taskId": null,
+      "taskStepId": null,
+      "eventType": "auth.registered",
+      "status": "info",
+      "severity": "success",
+      "description": "Account created for verify_1796984952935@greatbot.test",
+      "metadata": {},
+      "createdAt": "2026-12-11T10:29:13.308Z",
+      "updatedAt": "2026-12-11T10:29:13.308Z"
     }
   ],
   "notifications": [],
